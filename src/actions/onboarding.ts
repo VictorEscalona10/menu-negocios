@@ -93,7 +93,7 @@ export async function createStoreFromOnboarding(formData: FormData) {
             data: {
                 code: targetCode,
                 name: targetCode === 'PRO' ? 'Plan Pro' : 'Plan Básico',
-                price: targetCode === 'PRO' ? 25.0 : 15.0,
+                price: targetCode === 'PRO' ? 20.0 : 15.0,
                 durationDays: 30,
                 trialDays: 15,
                 currency: 'USD',

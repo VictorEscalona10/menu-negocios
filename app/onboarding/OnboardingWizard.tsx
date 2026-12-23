@@ -360,7 +360,7 @@ export default function OnboardingWizard({ userEmail: _userEmail, initialPlan = 
                                             </div>
 
                                             <div className="mb-3">
-                                                <span className={`text-3xl font-black tracking-tight font-mono ${selectedPlan === 'PRO' ? 'text-white' : 'text-zinc-950'}`}>$25</span>
+                                                <span className={`text-3xl font-black tracking-tight font-mono ${selectedPlan === 'PRO' ? 'text-white' : 'text-zinc-950'}`}>$20</span>
                                                 <span className={`text-xs font-semibold ml-1 ${selectedPlan === 'PRO' ? 'text-white/60' : 'text-zinc-500'}`}>USD / mes</span>
                                             </div>
 

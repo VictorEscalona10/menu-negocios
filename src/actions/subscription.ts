@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { PlanType } from '@/lib/subscription'
-import { vexpay } from '@/lib/vexpay'
+import { getVexpayClient, VEXPAY_ENABLED } from '@/lib/vexpay'
 import { headers } from 'next/headers'
 
 /**
@@ -47,7 +47,7 @@ export async function getPlanByCode(code: PlanType) {
             data: {
                 code,
                 name: code === 'PRO' ? 'Plan Pro' : 'Plan Básico',
-                price: code === 'PRO' ? 25.0 : 15.0,
+                price: code === 'PRO' ? 20.0 : 15.0,
                 durationDays: 30,
                 trialDays: 15,
                 currency: 'USD',
@@ -127,6 +127,14 @@ export async function changePlanAction(storeId: string, newPlanCode: PlanType) {
  * El monto se envía en USD y VEXPay lo convierte automáticamente a Bs con tasa BCV.
  */
 export async function createVexpayCheckout(storeId: string, planCode: PlanType) {
+    if (!VEXPAY_ENABLED) {
+        return {
+            success: false,
+            checkoutUrl: null,
+            error: 'La pasarela VEXPay está desactivada temporalmente. Los planes se gestionan de forma manual.',
+        }
+    }
+
     const { store } = await verifyStoreOwnership(storeId)
     const planRecord = await getPlanByCode(planCode)
 
@@ -139,6 +147,8 @@ export async function createVexpayCheckout(storeId: string, planCode: PlanType) 
 
     // Referencia única para rastrear este pago
     const reference = `sub_${store.id}_${planCode}_${Date.now()}`
+
+    const vexpay = getVexpayClient()
 
     // Obtener cotización oficial BCV en Bs para enriquecer el registro
     let amountBs: number | null = null

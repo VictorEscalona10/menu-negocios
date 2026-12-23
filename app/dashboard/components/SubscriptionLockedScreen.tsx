@@ -1,12 +1,13 @@
 // app/dashboard/components/SubscriptionLockedScreen.tsx
 'use client'
 
-import React, { useState, useTransition } from 'react'
+import React, { useState } from 'react'
 import { signOut } from '@/src/actions/auth'
-import { Lock, ShieldCheck, Check, CreditCard, ArrowRight } from 'lucide-react'
+import { Lock, ShieldCheck, Check, MessageCircle, ArrowRight } from 'lucide-react'
 import { SubscriptionInfo } from '@/lib/subscription'
-import { createVexpayCheckout } from '@/src/actions/subscription'
 import Link from 'next/link'
+
+const ADMIN_WHATSAPP = '584243016454'
 
 interface Props {
     storeId: string
@@ -14,26 +15,13 @@ interface Props {
     subscription: SubscriptionInfo
 }
 
-export default function SubscriptionLockedScreen({ storeId, storeName, subscription }: Props) {
-    const [isPending, startTransition] = useTransition()
+export default function SubscriptionLockedScreen({ storeName, subscription }: Props) {
     const [selectedPlan, setSelectedPlan] = useState<'BASIC' | 'PRO'>(subscription.plan)
-    const [errorMessage, setErrorMessage] = useState('')
 
-    const handleReactivateWithVexpay = (plan: 'BASIC' | 'PRO') => {
-        setErrorMessage('')
-        startTransition(async () => {
-            try {
-                const res = await createVexpayCheckout(storeId, plan)
-                if (res.success && res.checkoutUrl) {
-                    window.location.href = res.checkoutUrl
-                } else {
-                    setErrorMessage('No se pudo generar la sesión de pago. Intenta nuevamente.')
-                }
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : 'Error al conectar con la pasarela VEXPay'
-                setErrorMessage(msg)
-            }
-        })
+    const getWhatsappPlanUrl = (plan: 'BASIC' | 'PRO') => {
+        const planLabel = plan === 'BASIC' ? 'Plan Básico ($15/mes)' : 'Plan Pro ($20/mes)'
+        const message = `Hola, quiero activar/renovar el ${planLabel} para mi local "${storeName}" en Komy.`
+        return `https://wa.me/${ADMIN_WHATSAPP}?text=${encodeURIComponent(message)}`
     }
 
     const isTrialExpired = subscription.blockReason === 'trial_expired'
@@ -85,7 +73,7 @@ export default function SubscriptionLockedScreen({ storeId, storeName, subscript
                     </h1>
 
                     <p className="text-sm text-zinc-600 max-w-xl mx-auto leading-relaxed">
-                        Para continuar recibiendo pedidos y administrando tu menú digital en <strong>{storeName}</strong>, selecciona y reactiva tu suscripción mediante la pasarela segura.
+                        Para continuar recibiendo pedidos y administrando tu menú digital en <strong>{storeName}</strong>, selecciona tu plan y contáctanos por WhatsApp para activarlo.
                     </p>
 
                     {/* Aviso de Seguridad de Datos */}
@@ -97,12 +85,6 @@ export default function SubscriptionLockedScreen({ storeId, storeName, subscript
                         </div>
                     </div>
                 </div>
-
-                {errorMessage && (
-                    <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold text-center">
-                        {errorMessage}
-                    </div>
-                )}
 
                 {/* Selector de Planes para reactivación */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -159,26 +141,25 @@ export default function SubscriptionLockedScreen({ storeId, storeName, subscript
                         </div>
 
                         <div className="pt-6 mt-6 border-t border-zinc-100">
-                            <button
-                                disabled={isPending}
-                                onClick={(e) => {
-                                    e.stopPropagation()
-                                    handleReactivateWithVexpay('BASIC')
-                                }}
+                            <a
+                                href={getWhatsappPlanUrl('BASIC')}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
                                 className={`w-full py-3.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 ${
                                     selectedPlan === 'BASIC'
                                         ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md'
                                         : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-900'
                                 }`}
                             >
-                                <CreditCard className="w-4 h-4" />
-                                <span>{isPending ? 'Conectando con VEXPay...' : 'Pagar con VEXPay en Bs ($15)'}</span>
+                                <MessageCircle className="w-4 h-4" />
+                                <span>Activar Plan Básico ($15) por WhatsApp</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
+                            </a>
                         </div>
                     </div>
 
-                    {/* PLAN PRO $25 */}
+                    {/* PLAN PRO $20 */}
                     <div
                         onClick={() => setSelectedPlan('PRO')}
                         className={`rounded-3xl p-6 sm:p-7 border-2 transition-all cursor-pointer flex flex-col justify-between relative bg-white ${
@@ -204,7 +185,7 @@ export default function SubscriptionLockedScreen({ storeId, storeName, subscript
                             </div>
 
                             <div className="flex items-baseline gap-1 mb-2">
-                                <span className="text-3xl sm:text-4xl font-black text-zinc-950 tracking-tight font-mono">$25</span>
+                                <span className="text-3xl sm:text-4xl font-black text-zinc-950 tracking-tight font-mono">$20</span>
                                 <span className="text-xs font-medium text-zinc-500">/ mes (en Bs)</span>
                             </div>
 
@@ -246,22 +227,21 @@ export default function SubscriptionLockedScreen({ storeId, storeName, subscript
                         </div>
 
                         <div className="pt-6 mt-6 border-t border-zinc-100">
-                            <button
-                                disabled={isPending}
-                                onClick={(e) => {
-                                    e.stopPropagation()
-                                    handleReactivateWithVexpay('PRO')
-                                }}
+                            <a
+                                href={getWhatsappPlanUrl('PRO')}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
                                 className={`w-full py-3.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 ${
                                     selectedPlan === 'PRO'
                                         ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md'
                                         : 'bg-zinc-100 hover:bg-zinc-200 text-zinc-900'
                                 }`}
                             >
-                                <CreditCard className="w-4 h-4" />
-                                <span>{isPending ? 'Conectando con VEXPay...' : 'Pagar con VEXPay en Bs ($25)'}</span>
+                                <MessageCircle className="w-4 h-4" />
+                                <span>Activar Plan Pro ($20) por WhatsApp</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
+                            </a>
                         </div>
                     </div>
 

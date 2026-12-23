@@ -113,7 +113,7 @@ export default function LandingPricingSection() {
                 </div>
 
                 {/* ══════════════════════════════════════════
-                    2. PLAN PRO ($25 / MES) - DESTACADO
+                    2. PLAN PRO ($20 / MES) - DESTACADO
                    ══════════════════════════════════════════ */}
                 <div className="bg-[#111113] text-white rounded-[32px] p-8 sm:p-10 border border-white/10 shadow-apple-card hover:shadow-2xl transition-all duration-300 flex flex-col justify-between relative overflow-hidden group">
                     <div className="absolute top-0 right-0 w-64 h-64 bg-[#FF453A]/15 rounded-full blur-3xl pointer-events-none" />
@@ -136,7 +136,7 @@ export default function LandingPricingSection() {
 
                         {/* Precio */}
                         <div className="flex items-baseline gap-2 mb-8 pb-6 border-b border-white/10">
-                            <span className="text-5xl font-black text-white tracking-tight font-mono">$25</span>
+                            <span className="text-5xl font-black text-white tracking-tight font-mono">$20</span>
                             <span className="text-sm font-semibold text-white/60">USD / mes</span>
                         </div>
 

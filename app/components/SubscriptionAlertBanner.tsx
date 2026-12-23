@@ -1,37 +1,19 @@
 // app/components/SubscriptionAlertBanner.tsx
 'use client'
 
-import React, { useState, useTransition } from 'react'
-import { AlertTriangle, Check, ArrowRight, X, CreditCard } from 'lucide-react'
+import React, { useState } from 'react'
+import { AlertTriangle, Check, ArrowRight, X, MessageCircle } from 'lucide-react'
 import { SubscriptionInfo } from '@/lib/subscription'
-import { createVexpayCheckout } from '@/src/actions/subscription'
+
+const ADMIN_WHATSAPP = '584243016454'
 
 interface Props {
     storeId: string
     subscription: SubscriptionInfo
 }
 
-export default function SubscriptionAlertBanner({ storeId, subscription }: Props) {
-    const [isPending, startTransition] = useTransition()
+export default function SubscriptionAlertBanner({ subscription }: Props) {
     const [showModal, setShowModal] = useState(false)
-    const [errorMessage, setErrorMessage] = useState('')
-
-    const handleQuickRenew = (plan: 'BASIC' | 'PRO') => {
-        setErrorMessage('')
-        startTransition(async () => {
-            try {
-                const res = await createVexpayCheckout(storeId, plan)
-                if (res.success && res.checkoutUrl) {
-                    window.location.href = res.checkoutUrl
-                } else {
-                    setErrorMessage('No se pudo generar la sesión de pago con VEXPay.')
-                }
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : 'Error al conectar con VEXPay'
-                setErrorMessage(msg)
-            }
-        })
-    }
 
     // 1. Caso Período de Gracia (Alerta roja/naranja urgente durante 5 días)
     if (subscription.isGracePeriod) {
@@ -67,10 +49,7 @@ export default function SubscriptionAlertBanner({ storeId, subscription }: Props
                 {showModal && (
                     <RenewalModal
                         currentPlan={subscription.plan}
-                        isPending={isPending}
-                        errorMessage={errorMessage}
                         onClose={() => setShowModal(false)}
-                        onRenew={handleQuickRenew}
                     />
                 )}
             </>
@@ -104,10 +83,7 @@ export default function SubscriptionAlertBanner({ storeId, subscription }: Props
                 {showModal && (
                     <RenewalModal
                         currentPlan={subscription.plan}
-                        isPending={isPending}
-                        errorMessage={errorMessage}
                         onClose={() => setShowModal(false)}
-                        onRenew={handleQuickRenew}
                     />
                 )}
             </div>
@@ -119,18 +95,16 @@ export default function SubscriptionAlertBanner({ storeId, subscription }: Props
 
 function RenewalModal({
     currentPlan,
-    isPending,
-    errorMessage,
     onClose,
-    onRenew,
 }: {
     currentPlan: 'BASIC' | 'PRO'
-    isPending: boolean
-    errorMessage?: string
     onClose: () => void
-    onRenew: (plan: 'BASIC' | 'PRO') => void
 }) {
     const [plan, setPlan] = useState<'BASIC' | 'PRO'>(currentPlan)
+
+    const whatsappUrl = `https://wa.me/${ADMIN_WHATSAPP}?text=${encodeURIComponent(
+        `Hola, quiero activar/renovar mi suscripción (${plan === 'BASIC' ? 'Plan Básico $15/mes' : 'Plan Pro $20/mes'}) para mi restaurante en Komy.`
+    )}`
 
     return (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -150,15 +124,9 @@ function RenewalModal({
                         Elige tu plan para continuar
                     </h2>
                     <p className="text-xs text-zinc-500">
-                        Selecciona el plan para pagar mediante la pasarela segura VEXPay (en Bolívares a tasa oficial).
+                        Selecciona tu plan y escríbenos por WhatsApp para coordinar el pago y activarlo de inmediato.
                     </p>
                 </div>
-
-                {errorMessage && (
-                    <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold text-center">
-                        {errorMessage}
-                    </div>
-                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Plan Básico 15$ */}
@@ -185,7 +153,7 @@ function RenewalModal({
                         </div>
                     </div>
 
-                    {/* Plan Pro 25$ */}
+                    {/* Plan Pro 20$ */}
                     <div
                         onClick={() => setPlan('PRO')}
                         className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex flex-col justify-between ${
@@ -197,7 +165,7 @@ function RenewalModal({
                         <div>
                             <div className="flex justify-between items-center mb-2">
                                 <span className="font-extrabold text-sm text-zinc-900">Plan Pro</span>
-                                <span className="text-base font-black text-zinc-900 font-mono">$25</span>
+                                <span className="text-base font-black text-zinc-900 font-mono">$20</span>
                             </div>
                             <p className="text-[11px] text-zinc-500 leading-snug">
                                 Mesas, meseros, pedidos en vivo y customización.
@@ -211,14 +179,15 @@ function RenewalModal({
                 </div>
 
                 <div className="space-y-2 pt-2">
-                    <button
-                        disabled={isPending}
-                        onClick={() => onRenew(plan)}
-                        className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white py-3.5 rounded-xl font-bold text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                    <a
+                        href={whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 rounded-xl font-bold text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                     >
-                        <CreditCard className="w-4 h-4" />
-                        <span>{isPending ? 'Conectando con VEXPay...' : `Pagar con VEXPay en Bs (${plan === 'BASIC' ? '$15' : '$25'})`}</span>
-                    </button>
+                        <MessageCircle className="w-4 h-4" />
+                        <span>Activar Plan por WhatsApp ({plan === 'BASIC' ? '$15' : '$20'})</span>
+                    </a>
                 </div>
             </div>
         </div>

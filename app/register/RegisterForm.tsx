@@ -203,7 +203,7 @@ export function RegisterForm({
                 {step === "register" ? (
                     <>
                         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-bold border border-emerald-200 mb-2">
-                            <span>✨ {plan === 'PRO' ? 'Plan Pro ($25/mes)' : 'Plan Básico ($15/mes)'}</span>
+                            <span>✨ {plan === 'PRO' ? 'Plan Pro ($20/mes)' : 'Plan Básico ($15/mes)'}</span>
                             <span className="font-semibold text-emerald-600">· 15 días gratis</span>
                         </div>
                         <h1 className="text-3xl font-black text-zinc-900 tracking-tight">Crea tu Cuenta</h1>

@@ -1,10 +1,11 @@
 // app/dashboard/components/PlanUpgradePrompt.tsx
 'use client'
 
-import React, { useState, useTransition } from 'react'
+import React from 'react'
 import Link from 'next/link'
-import { ArrowLeft, Sparkles, Check, Lock, ChefHat, Palette, Users, ArrowRight, CreditCard } from 'lucide-react'
-import { createVexpayCheckout } from '@/src/actions/subscription'
+import { ArrowLeft, Sparkles, Check, Lock, ChefHat, Palette, Users, ArrowRight, MessageCircle } from 'lucide-react'
+
+const ADMIN_WHATSAPP = '584243016454'
 
 interface Props {
     storeId: string
@@ -14,30 +15,13 @@ interface Props {
 }
 
 export default function PlanUpgradePrompt({
-    storeId,
     featureName,
     featureDescription,
     featureType = 'customization',
 }: Props) {
-    const [isPending, startTransition] = useTransition()
-    const [errorMessage, setErrorMessage] = useState('')
-
-    const handleVexpayUpgrade = () => {
-        setErrorMessage('')
-        startTransition(async () => {
-            try {
-                const res = await createVexpayCheckout(storeId, 'PRO')
-                if (res.success && res.checkoutUrl) {
-                    window.location.href = res.checkoutUrl
-                } else {
-                    setErrorMessage('No se pudo generar la sesión de pago con VEXPay.')
-                }
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : 'Error al conectar con la pasarela.'
-                setErrorMessage(msg)
-            }
-        })
-    }
+    const whatsappUpgradeUrl = `https://wa.me/${ADMIN_WHATSAPP}?text=${encodeURIComponent(
+        'Hola, quiero mejorar mi suscripción en Komy al Plan Pro ($20/mes).'
+    )}`
 
     const getIcon = () => {
         switch (featureType) {
@@ -82,16 +66,10 @@ export default function PlanUpgradePrompt({
                     </div>
 
                     <div className="text-left sm:text-right shrink-0">
-                        <div className="text-2xl font-black text-zinc-950 font-mono">$25 <span className="text-xs font-normal text-zinc-500">USD/mes (en Bs)</span></div>
-                        <span className="text-[11px] text-zinc-500">Solo $10 más que tu plan actual</span>
+                        <div className="text-2xl font-black text-zinc-950 font-mono">$20 <span className="text-xs font-normal text-zinc-500">USD/mes (en Bs)</span></div>
+                        <span className="text-[11px] text-zinc-500">Solo $5 más que tu plan actual</span>
                     </div>
                 </div>
-
-                {errorMessage && (
-                    <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-bold text-center">
-                        {errorMessage}
-                    </div>
-                )}
 
                 <div className="space-y-4">
                     <p className="text-sm text-zinc-600 leading-relaxed">
@@ -113,7 +91,7 @@ export default function PlanUpgradePrompt({
                         <div className="bg-zinc-900 text-white p-4 rounded-2xl border border-zinc-800 space-y-2 shadow-sm">
                             <span className="text-xs font-mono font-bold uppercase tracking-wider text-rose-400">Mejorar A</span>
                             <h3 className="font-bold text-sm text-white flex items-center justify-between">
-                                <span>Plan Pro ($25/mes)</span>
+                                <span>Plan Pro ($20/mes)</span>
                                 <span className="bg-[#FF453A] text-white text-[10px] font-bold px-2 py-0.5 rounded-full">Recomendado</span>
                             </h3>
                             <ul className="text-xs text-zinc-300 space-y-1.5 pt-1">
@@ -127,15 +105,16 @@ export default function PlanUpgradePrompt({
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-center gap-3 pt-4 border-t border-zinc-100">
-                    <button
-                        disabled={isPending}
-                        onClick={handleVexpayUpgrade}
-                        className="w-full sm:w-auto flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white py-3.5 px-6 rounded-2xl font-bold text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                    <a
+                        href={whatsappUpgradeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full sm:w-auto flex-1 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 px-6 rounded-2xl font-bold text-sm transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-95"
                     >
-                        <CreditCard className={`w-4 h-4 ${isPending ? 'animate-pulse' : ''}`} />
-                        <span>{isPending ? 'Conectando con VEXPay...' : 'Pagar con VEXPay en Bs ($25/mes)'}</span>
+                        <MessageCircle className="w-4 h-4" />
+                        <span>Mejorar a Plan Pro ($20/mes) por WhatsApp</span>
                         <ArrowRight className="w-4 h-4" />
-                    </button>
+                    </a>
 
                     <Link
                         href="/dashboard"

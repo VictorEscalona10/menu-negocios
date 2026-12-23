@@ -6,6 +6,7 @@ export const dynamic = 'force-dynamic';
 import { redirect } from 'next/navigation'
 import { createClient } from '@/utils/supabase/server'
 import { prisma } from '@/lib/prisma'
+import { VEXPAY_ENABLED } from '@/lib/vexpay'
 import { Check, ArrowLeft } from 'lucide-react'
 import Link from 'next/link'
 
@@ -14,6 +15,10 @@ interface Props {
 }
 
 export default async function PagoPage({ searchParams }: Props) {
+  if (!VEXPAY_ENABLED) {
+    redirect('/dashboard')
+  }
+
   const { status, ref } = await searchParams
 
   // Si no hay parámetros válidos, redirigir a dashboard

@@ -2,10 +2,14 @@
 // Webhook handler para confirmar pagos de VEXPay
 // VEXPay envía POST aquí cuando un pago se completa, falla o revierte
 import { prisma } from '@/lib/prisma'
-import { verifyVexpayWebhook } from '@/lib/vexpay'
+import { verifyVexpayWebhook, VEXPAY_ENABLED } from '@/lib/vexpay'
 import { revalidatePath } from 'next/cache'
 
 export async function POST(request: Request) {
+  if (!VEXPAY_ENABLED) {
+    return new Response('VEXPay desactivado temporalmente', { status: 503 })
+  }
+
   try {
     // 1. Leer el raw body (necesario para verificar la firma HMAC)
     const rawBody = await request.text()

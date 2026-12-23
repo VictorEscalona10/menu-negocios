@@ -2,12 +2,31 @@
 // Cliente VEXPay server-side — NUNCA importar desde componentes client
 import VexPay, { WebhookEvent, PaymentWebhookData } from '@vexpay/node'
 
-const apiKey = process.env.VEXPAY_API_KEY
-if (!apiKey) {
-  console.warn('[VEXPay] ⚠️ VEXPAY_API_KEY no está configurada en .env')
-}
+/**
+ * Bandera maestra para activar/desactivar la pasarela VEXPay.
+ * Mientras sea false, los planes se gestionan manualmente desde Komy Admin.
+ */
+export const VEXPAY_ENABLED = false
 
-export const vexpay = new VexPay(apiKey || '')
+let _vexpayClient: VexPay | null = null
+
+/**
+ * Instanciación perezosa del cliente VEXPay.
+ * Evita errores en tiempo de build/deploy cuando VEXPAY_API_KEY no existe en .env.
+ */
+export function getVexpayClient(): VexPay {
+  if (!VEXPAY_ENABLED) {
+    throw new Error('VEXPay está desactivado temporalmente.')
+  }
+  const apiKey = process.env.VEXPAY_API_KEY?.trim()
+  if (!apiKey) {
+    throw new Error('[VEXPay] VEXPAY_API_KEY no está configurada en .env')
+  }
+  if (!_vexpayClient) {
+    _vexpayClient = new VexPay(apiKey)
+  }
+  return _vexpayClient
+}
 
 export type { WebhookEvent, PaymentWebhookData }
 
@@ -65,7 +84,7 @@ export function verifyVexpayWebhook(
   }
 
   try {
-    const event = vexpay.webhooks.constructEvent(rawBody, signatureHeader, secret)
+    const event = getVexpayClient().webhooks.constructEvent(rawBody, signatureHeader, secret)
     const d = event.data as unknown as Record<string, unknown>
     return {
       event: event.event,

@@ -39,7 +39,7 @@ export const INITIAL_PLANS: PlanSeedData[] = [
     code: 'PRO',
     name: 'Plan Pro',
     description: 'Control total de salón: mesas, meseros, pantalla de cocina en vivo y personalización avanzada sección por sección.',
-    price: 25.0,
+    price: 20.0,
     currency: 'USD',
     durationDays: 30,
     trialDays: 15,

@@ -3,9 +3,16 @@
 import { NextRequest } from 'next/server'
 import { createClient } from '@/utils/supabase/server'
 import { prisma } from '@/lib/prisma'
-import { vexpay } from '@/lib/vexpay'
+import { getVexpayClient, VEXPAY_ENABLED } from '@/lib/vexpay'
 
 export async function POST(request: NextRequest) {
+  if (!VEXPAY_ENABLED) {
+    return Response.json(
+      { error: 'La pasarela VEXPay está desactivada temporalmente. Los planes se gestionan de forma manual.' },
+      { status: 503 },
+    )
+  }
+
   try {
     // 1. Autenticar al usuario
     const supabase = await createClient()
@@ -48,6 +55,8 @@ export async function POST(request: NextRequest) {
 
     // 6. Crear referencia única para esta transacción
     const reference = `sub_${store.id}_${planCode}_${Date.now()}`
+
+    const vexpay = getVexpayClient()
 
     // Pre-calcular monto en Bs y tasa oficial BCV
     let amountBs: number | null = null

@@ -18,7 +18,7 @@ async function main() {
   try {
     console.log('=== Iniciando Base Database Seed ===\n')
 
-    // 1. Seed de Planes de Suscripción (Básico $15 / Pro $25)
+    // 1. Seed de Planes de Suscripción (Básico $15 / Pro $20)
     await seedPlans(prisma)
 
     console.log('=== Seed Principal Finalizado con Éxito ===\n')

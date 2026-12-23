@@ -267,7 +267,7 @@ model Plan {
   code         String   @unique // "BASIC" | "PRO"
   name         String   // "Plan Básico" | "Plan Pro"
   description  String?  // Descripción del plan
-  price        Float    // 15.00 | 25.00
+  price        Float    // 15.00 | 20.00
   currency     String   @default("USD")
   durationDays Int      @default(30) // 30 días de ciclo mensual
   trialDays    Int      @default(15) // 15 días de prueba inicial
@@ -288,7 +288,7 @@ model SubscriptionPayment {
   planId         String
   plan           Plan     @relation(fields: [planId], references: [id])
 
-  amountUsd      Float    // 15.00 | 25.00
+  amountUsd      Float    // 15.00 | 20.00
   amountBs       Float?   // Monto cobrado en Bs (para pasarela VexPay)
   bcvRate        Float?   // Tasa oficial BCV aplicada
 

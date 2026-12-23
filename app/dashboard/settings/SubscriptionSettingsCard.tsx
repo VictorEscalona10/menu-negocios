@@ -1,38 +1,22 @@
 // app/dashboard/settings/SubscriptionSettingsCard.tsx
 'use client'
 
-import React, { useState, useTransition } from 'react'
-import { Sparkles, Check, ArrowRight, CreditCard } from 'lucide-react'
+import React from 'react'
+import { Sparkles, Check, ArrowRight, MessageCircle } from 'lucide-react'
 import { SubscriptionInfo } from '@/lib/subscription'
-import { createVexpayCheckout } from '@/src/actions/subscription'
+
+const ADMIN_WHATSAPP = '584243016454'
 
 interface Props {
     storeId: string
     subscription: SubscriptionInfo
 }
 
-export default function SubscriptionSettingsCard({ storeId, subscription }: Props) {
-    const [isPending, startTransition] = useTransition()
-    const [note, setNote] = useState('')
+export default function SubscriptionSettingsCard({ subscription }: Props) {
     const isPro = subscription.plan === 'PRO'
-
-    // Pago real con VEXPay (Pago Móvil / Bs)
-    const handleVexpayPayment = (planCode: 'BASIC' | 'PRO') => {
-        setNote('')
-        startTransition(async () => {
-            try {
-                const res = await createVexpayCheckout(storeId, planCode)
-                if (res.success && res.checkoutUrl) {
-                    window.location.href = res.checkoutUrl
-                } else {
-                    setNote('No se pudo generar la sesión de pago con VEXPay.')
-                }
-            } catch (err: unknown) {
-                const msg = err instanceof Error ? err.message : 'Error al iniciar el pago con VEXPay'
-                setNote(msg)
-            }
-        })
-    }
+    const whatsappUpgradeUrl = `https://wa.me/${ADMIN_WHATSAPP}?text=${encodeURIComponent(
+        'Hola, quiero mejorar mi suscripción en Komy al Plan Pro ($20/mes).'
+    )}`
 
     return (
         <div className="bg-white rounded-2xl border border-zinc-200 p-6 sm:p-7 shadow-xs space-y-5">
@@ -70,23 +54,18 @@ export default function SubscriptionSettingsCard({ storeId, subscription }: Prop
                         <span>Plan Pro Activo</span>
                     </div>
                 ) : (
-                    <button
-                        disabled={isPending}
-                        onClick={() => handleVexpayPayment('PRO')}
-                        className="bg-zinc-950 hover:bg-zinc-800 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer active:scale-95 shrink-0 self-start sm:self-auto"
+                    <a
+                        href={whatsappUpgradeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer active:scale-95 shrink-0 self-start sm:self-auto"
                     >
-                        <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>{isPending ? 'Conectando...' : 'Mejorar a Plan Pro ($25/mes en Bs)'}</span>
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Mejorar a Plan Pro ($20/mes en Bs)</span>
                         <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    </a>
                 )}
             </div>
-
-            {note && (
-                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold rounded-xl text-center">
-                    {note}
-                </div>
-            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                 <div className="space-y-2">

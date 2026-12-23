@@ -40,7 +40,7 @@ export const PLANS: Record<PlanType, PlanDetails> = {
     PRO: {
         id: 'PRO',
         name: 'Plan Pro',
-        price: 25,
+        price: 20,
         badge: 'Restaurante Completo · Salón & Cocina',
         description: 'Todo lo que necesitas para tu local: salón, mesas, meseros, cocina y personalización total.',
         features: [
