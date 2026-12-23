@@ -92,6 +92,8 @@ export default function FloatingCart({
     const [isSubmitting, setIsSubmitting] = useState(false);
     // Modos mesa/mesero: confirmación en pantalla (no hay redirect a WhatsApp)
     const [orderSent, setOrderSent] = useState(false);
+    const [showOrderToast, setShowOrderToast] = useState(false);
+    const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Datos del cliente
     const [customerName, setCustomerName] = useState('');
@@ -228,7 +230,13 @@ export default function FloatingCart({
         setErrorField(null);
     }, [customerName, customerCedula, selectedZoneId, deliveryType]);
 
-    if (totalItems === 0) return null;
+    useEffect(() => {
+        return () => {
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        };
+    }, []);
+
+    if (totalItems === 0 && !showOrderToast) return null;
 
     // Modos activos disponibles
     const activeModes: { id: DeliveryType; label: string; icon: any }[] = [];
@@ -448,7 +456,13 @@ export default function FloatingCart({
         // ── Modos mesa/mesero: confirmación en pantalla (sin WhatsApp) ──
         if (isTableOrder) {
             clearCart();
-            setOrderSent(true);
+            setOrderNotes('');
+            setIsOpen(false);
+            setShowOrderToast(true);
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = setTimeout(() => {
+                setShowOrderToast(false);
+            }, 4000);
             setIsSubmitting(false);
             return;
         }
@@ -462,6 +476,42 @@ export default function FloatingCart({
 
     return (
         <>
+            {/* NOTIFICACIÓN TOAST DE PEDIDO REALIZADO (solo modos mesa/mesero, nunca WhatsApp) */}
+            {showOrderToast && isTableOrder && (
+                <div
+                    role="status"
+                    aria-live="polite"
+                    onClick={() => setShowOrderToast(false)}
+                    className={`${isPreview ? 'absolute' : 'fixed'} top-5 left-1/2 -translate-x-1/2 z-[120] w-[calc(100%-2rem)] max-w-sm cursor-pointer`}
+                    style={{ animation: 'toastSlideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1)' }}
+                >
+                    <div className="bg-zinc-950/95 backdrop-blur-xl text-white border border-emerald-500/30 rounded-2xl px-4 py-3.5 shadow-[0_16px_40px_rgba(0,0,0,0.45)] flex items-center gap-3.5">
+                        <div className="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                            <svg className="w-5 h-5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                            </svg>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                            <p className="text-sm font-extrabold tracking-tight text-white">
+                                ¡Pedido realizado!
+                            </p>
+                            <p className="text-xs text-zinc-300 truncate">
+                                {tableNumber
+                                    ? `Mesa ${tableNumber} · Enviado a cocina`
+                                    : 'Tu pedido fue enviado a cocina'}
+                            </p>
+                        </div>
+                    </div>
+                    <style dangerouslySetInnerHTML={{
+                        __html: `
+                        @keyframes toastSlideIn {
+                            from { opacity: 0; transform: translate(-50%, -16px) scale(0.96); }
+                            to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+                        }
+                    `}} />
+                </div>
+            )}
+
             {/* MODAL PRINCIPAL */}
             {isOpen && (
                 <div className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex justify-center items-end sm:items-center sm:p-4">
@@ -1108,7 +1158,7 @@ export default function FloatingCart({
             )}
 
             {/* BOTÓN FLOTANTE */}
-            {!isOpen && (
+            {!isOpen && totalItems > 0 && (
                 <div className={`${isPreview ? 'absolute' : 'fixed'} bottom-6 left-4 right-4 md:left-auto md:right-auto md:bottom-8 md:w-[420px] md:translate-x-[-50%] md:ml-[50%] z-50`}>
                     <div className="bg-[#201f1f]/80 backdrop-blur-2xl rounded-[2.5rem] p-2 shadow-[0_20px_40px_rgba(0,0,0,0.6)] border border-white/5">
                         <button

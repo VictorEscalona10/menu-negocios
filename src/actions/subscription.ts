@@ -4,6 +4,7 @@
 import { prisma } from '@/lib/prisma'
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { revalidateMenu } from '@/lib/menu'
 import { PlanType } from '@/lib/subscription'
 import { getVexpayClient, VEXPAY_ENABLED } from '@/lib/vexpay'
 import { headers } from 'next/headers'
@@ -68,7 +69,7 @@ export async function revalidateAllSubscriptionRoutes(slug: string) {
     revalidatePath('/dashboard/customization')
     revalidatePath('/dashboard/mesas')
     revalidatePath('/dashboard/pedidos')
-    revalidatePath(`/menu/${slug}`)
+    revalidateMenu(slug)
 }
 
 /**
