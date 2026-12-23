@@ -1,4 +1,6 @@
 // app/menu/[slug]/page.tsx
+export const dynamic = 'force-dynamic'
+
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import type { Metadata } from 'next'
@@ -57,10 +59,27 @@ export default async function MenuPage({
 
     const { store, layout } = menuData
 
-    const subscription = getSubscriptionInfo(store)
+    // Consultar estado de suscripción en tiempo real (sin caché) para que cualquier
+    // cambio desde Komy Admin o Supabase (activar plan, desbloquear, cambiar de plan)
+    // se refleje al instante en el menú público sin esperar el TTL del caché del catálogo.
+    const liveSubscriptionRow = await prisma.store.findUnique({
+        where: { id: store.id },
+        select: {
+            isActive: true,
+            planId: true,
+            plan: { select: { code: true, name: true, price: true } },
+            subscriptionStatus: true,
+            trialEndsAt: true,
+            currentPeriodEnd: true,
+            gracePeriodEndsAt: true,
+        },
+    })
+
+    const effectiveStore = liveSubscriptionRow ?? store
+    const subscription = getSubscriptionInfo(effectiveStore)
 
     // T73: Si la suscripción está vencida/bloqueada o en pausa manual
-    if (subscription.isBlocked || !store.isActive) {
+    if (subscription.isBlocked || !effectiveStore.isActive) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-[#131313] text-white p-6 font-sans">
                 <div className="max-w-md w-full text-center space-y-4">
