@@ -14,12 +14,27 @@ export async function GET(request: Request) {
         : '/dashboard'
 
     const supabase = await createClient()
+    const isRecoveryFlow = type === 'recovery' || safeNext.startsWith('/forgot-password')
 
-    // 1. Manejar flujo PKCE con code (enlace de confirmación)
+    const buildRedirect = (targetPath: string) => {
+        const response = NextResponse.redirect(new URL(targetPath, origin))
+        if (isRecoveryFlow) {
+            response.cookies.set('komy_recovery_pending', '1', {
+                httpOnly: true,
+                sameSite: 'lax',
+                secure: process.env.NODE_ENV === 'production',
+                maxAge: 900,
+                path: '/',
+            })
+        }
+        return response
+    }
+
+    // 1. Manejar flujo PKCE con code (enlace de confirmación o recuperación)
     if (code) {
         const { error } = await supabase.auth.exchangeCodeForSession(code)
         if (!error) {
-            return NextResponse.redirect(new URL(safeNext, origin))
+            return buildRedirect(safeNext)
         }
     }
 
@@ -30,7 +45,8 @@ export async function GET(request: Request) {
             token_hash,
         })
         if (!error) {
-            return NextResponse.redirect(new URL(safeNext, origin))
+            const target = type === 'recovery' ? '/forgot-password?step=reset' : safeNext
+            return buildRedirect(target)
         }
     }
 

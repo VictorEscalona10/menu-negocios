@@ -5,6 +5,7 @@ import Link from "next/link"
 import { signInAction } from "@/src/actions/auth"
 
 export function LoginForm({ initialMessage }: { initialMessage?: string }) {
+    const [email, setEmail] = useState("")
     const [isPending, setIsPending] = useState(false)
     const [showPassword, setShowPassword] = useState(false)
     const [errorMsg, setErrorMsg] = useState(initialMessage || "")
@@ -56,6 +57,8 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
                         name="email"
                         id="email"
                         type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
                         placeholder="tu@correo.com"
                         required
                     />
@@ -66,7 +69,15 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
             </div>
 
             <div className="space-y-1.5">
-                <label className="text-sm font-bold text-zinc-800 ml-1" htmlFor="password">Contraseña</label>
+                <div className="flex items-center justify-between px-1">
+                    <label className="text-sm font-bold text-zinc-800" htmlFor="password">Contraseña</label>
+                    <Link
+                        href={email.trim() ? `/forgot-password?email=${encodeURIComponent(email.trim())}` : "/forgot-password"}
+                        className="text-xs font-bold text-zinc-500 hover:text-black transition-colors"
+                    >
+                        ¿Olvidaste tu contraseña?
+                    </Link>
+                </div>
                 <div className="relative">
                     <input
                         className="w-full bg-zinc-50 border border-zinc-200 rounded-2xl pl-12 pr-12 py-3.5 text-zinc-900 outline-none focus:ring-2 focus:ring-black focus:border-black transition-all font-medium placeholder-zinc-400"

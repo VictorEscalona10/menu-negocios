@@ -35,13 +35,29 @@ export async function middleware(request: NextRequest) {
     // Obtenemos y refrescamos el usuario actual
     const { data: { user } } = await supabase.auth.getUser()
 
+    const pathname = request.nextUrl.pathname
+    const isRecoveryPending = request.cookies.get('komy_recovery_pending')?.value === '1'
+
+    // Si el usuario está en medio de una recuperación de contraseña verificada,
+    // obligarlo a terminar de establecer su nueva contraseña antes de acceder al panel.
+    if (
+        user &&
+        isRecoveryPending &&
+        (pathname.startsWith('/dashboard') ||
+            pathname.startsWith('/onboarding') ||
+            pathname.startsWith('/login') ||
+            pathname.startsWith('/register'))
+    ) {
+        return NextResponse.redirect(new URL('/forgot-password?step=reset', request.url))
+    }
+
     // Proteger todas las rutas que empiecen con /dashboard o /onboarding
-    if ((request.nextUrl.pathname.startsWith('/dashboard') || request.nextUrl.pathname.startsWith('/onboarding')) && !user) {
+    if ((pathname.startsWith('/dashboard') || pathname.startsWith('/onboarding')) && !user) {
         return NextResponse.redirect(new URL('/login', request.url))
     }
 
     // Si el usuario ya está logueado y trata de entrar al login o registro, lo mandamos al dashboard
-    if ((request.nextUrl.pathname.startsWith('/login') || request.nextUrl.pathname.startsWith('/register')) && user) {
+    if ((pathname.startsWith('/login') || pathname.startsWith('/register')) && user) {
         return NextResponse.redirect(new URL('/dashboard', request.url))
     }
 
