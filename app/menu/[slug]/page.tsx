@@ -144,9 +144,21 @@ export default async function MenuPage({
         waiter: waiterSession ? { id: waiterSession.id, name: waiterSession.name } : null,
     }
 
+    // DTO público: nunca serializar campos de facturación/suscripción al payload RSC cliente
+    const {
+        isActive: _isActive,
+        planId: _planId,
+        plan: _plan,
+        subscriptionStatus: _subscriptionStatus,
+        trialEndsAt: _trialEndsAt,
+        currentPeriodEnd: _currentPeriodEnd,
+        gracePeriodEndsAt: _gracePeriodEndsAt,
+        ...publicStore
+    } = store
+
     // T72: Personalización avanzada exclusiva del Plan Pro
     if (subscription.canAccessCustomization && store.customizationMode === 'AVANCED' && layout) {
-        return <AdvancedMenuUI store={store} layoutJson={layout} orderContext={orderContext} orderSlug={slug} />
+        return <AdvancedMenuUI store={publicStore} layoutJson={layout} orderContext={orderContext} orderSlug={slug} />
     }
 
     if (subscription.canAccessCustomization && store.customizationMode === 'AVANCED' && !layout) {
@@ -173,5 +185,5 @@ export default async function MenuPage({
         )
     }
 
-    return <SharedMenuUI store={store} orderContext={orderContext} orderSlug={slug} />
+    return <SharedMenuUI store={publicStore} orderContext={orderContext} orderSlug={slug} />
 }

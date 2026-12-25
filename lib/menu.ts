@@ -134,11 +134,15 @@ async function fetchMenuDataFromDb(slug: string) {
  * sin tocar Supabase. Se invalida bajo demanda mediante revalidateTag(`menu-${slug}`).
  */
 export const getCachedMenu = cache(async (slug: string) => {
+    const cleanSlug = (slug || '').trim().toLowerCase()
+    if (!cleanSlug || cleanSlug.length > 80 || !/^[a-z0-9-]+$/.test(cleanSlug)) {
+        return null
+    }
     return unstable_cache(
-        async () => fetchMenuDataFromDb(slug),
-        ['menu-store-data', slug],
+        async () => fetchMenuDataFromDb(cleanSlug),
+        ['menu-store-data', cleanSlug],
         {
-            tags: ['menu-data', `menu-${slug}`],
+            tags: ['menu-data', `menu-${cleanSlug}`],
             revalidate: 86400, // 24 horas fallback, invalidación instantánea con tags
         }
     )()
@@ -146,12 +150,13 @@ export const getCachedMenu = cache(async (slug: string) => {
 
 /**
  * Invalida el caché del menú en memoria (tags) y la ruta estática (path).
- * Permite que los cambios del dueño del restaurante se reflejen inmediatamente.
+ * Cuando se pasa un `slug`, invalida únicamente esa tienda sin vaciar el caché global.
  */
 export function revalidateMenu(slug?: string) {
     if (slug) {
         revalidatePath(`/menu/${slug}`)
         revalidateTag(`menu-${slug}`, 'max')
+        return
     }
     revalidatePath('/menu/[slug]', 'page')
     revalidateTag('menu-data', 'max')

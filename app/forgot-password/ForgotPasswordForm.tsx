@@ -35,8 +35,8 @@ const STEPS: Array<{ id: Exclude<RecoveryStep, "success">; label: string }> = [
 function getPasswordStrength(pw: string): { score: 0 | 1 | 2 | 3; label: string; color: string } {
     if (!pw) return { score: 0, label: "", color: "bg-zinc-200" }
     let points = 0
-    if (pw.length >= 6) points += 1
-    if (pw.length >= 10 || (/[A-Z]/.test(pw) && /[a-z]/.test(pw))) points += 1
+    if (pw.length >= 8) points += 1
+    if (pw.length >= 12 || (/[A-Z]/.test(pw) && /[a-z]/.test(pw))) points += 1
     if (/[0-9]/.test(pw) && /[^A-Za-z0-9]/.test(pw)) points += 1
 
     if (points <= 1) return { score: 1, label: "Básica", color: "bg-amber-500" }
@@ -67,6 +67,20 @@ export function ForgotPasswordForm({
 
     const otpInputRef = useRef<HTMLInputElement>(null)
     const passwordInputRef = useRef<HTMLInputElement>(null)
+
+    // Leer email pre-llenado desde sessionStorage (sin exponer PII en la URL)
+    useEffect(() => {
+        if (initialEmail || initialStep !== "email") return
+        try {
+            const saved = window.sessionStorage.getItem("komy_recovery_email")
+            if (saved) {
+                setEmail(saved)
+                window.sessionStorage.removeItem("komy_recovery_email")
+            }
+        } catch {
+            // Ignorar si sessionStorage no está disponible
+        }
+    }, [initialEmail, initialStep])
 
     useEffect(() => {
         if (cooldown <= 0) return
@@ -183,8 +197,8 @@ export function ForgotPasswordForm({
         setErrorMsg("")
         setInfoMsg("")
 
-        if (password.length < 6) {
-            setErrorMsg("La nueva contraseña debe tener al menos 6 caracteres.")
+        if (password.length < 8) {
+            setErrorMsg("La nueva contraseña debe tener al menos 8 caracteres.")
             return
         }
 
@@ -534,8 +548,8 @@ export function ForgotPasswordForm({
                                 autoComplete="new-password"
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
-                                placeholder="Mínimo 6 caracteres"
-                                minLength={6}
+                                placeholder="Mínimo 8 caracteres"
+                                minLength={8}
                                 required
                                 className="w-full bg-zinc-50 border border-zinc-200 rounded-2xl pl-12 pr-12 py-3.5 text-zinc-900 outline-none focus:ring-2 focus:ring-black focus:border-black transition-all font-medium placeholder-zinc-400 text-sm sm:text-base"
                             />
@@ -582,7 +596,7 @@ export function ForgotPasswordForm({
                                 value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
                                 placeholder="Repite tu nueva contraseña"
-                                minLength={6}
+                                minLength={8}
                                 required
                                 className="w-full bg-zinc-50 border border-zinc-200 rounded-2xl pl-12 pr-12 py-3.5 text-zinc-900 outline-none focus:ring-2 focus:ring-black focus:border-black transition-all font-medium placeholder-zinc-400 text-sm sm:text-base"
                             />
@@ -604,11 +618,11 @@ export function ForgotPasswordForm({
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 px-1 text-xs font-medium">
                             <span
                                 className={`inline-flex items-center gap-1 transition-colors ${
-                                    password.length >= 6 ? "text-emerald-700" : "text-zinc-400"
+                                    password.length >= 8 ? "text-emerald-700" : "text-zinc-400"
                                 }`}
                             >
                                 <Check className="w-3.5 h-3.5" />
-                                Mínimo 6 caracteres
+                                Mínimo 8 caracteres
                             </span>
                             <span
                                 className={`inline-flex items-center gap-1 transition-colors ${
@@ -623,7 +637,7 @@ export function ForgotPasswordForm({
 
                     <button
                         type="submit"
-                        disabled={isPending || password.length < 6 || password !== confirmPassword}
+                        disabled={isPending || password.length < 8 || password !== confirmPassword}
                         className="w-full bg-black text-white rounded-2xl px-4 py-4 text-sm font-bold shadow-sm hover:bg-zinc-800 hover:-translate-y-0.5 active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 mt-1"
                     >
                         {isPending ? (

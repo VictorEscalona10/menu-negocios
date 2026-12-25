@@ -6,6 +6,9 @@ import type { Prisma } from '@prisma/client'
 import { revalidatePath } from 'next/cache'
 import { revalidateMenu } from '@/lib/menu'
 import { createClient } from '@/utils/supabase/server'
+import { getSubscriptionInfo } from '@/lib/subscription'
+import { requireStoreAccess } from '@/lib/subscription-server'
+import { validateImageFile } from '@/lib/security'
 import type { ZodError } from 'zod'
 import {
     customizationModeSchema,
@@ -16,6 +19,7 @@ import {
     uploadImageSchema,
     createDefaultLayout,
     defaultAlignmentFor,
+    CUSTOMIZATION_MAX_IMAGE_BYTES,
     type AdvancedCustomization,
     type CustomizationMode,
     type DeviceView,
@@ -26,18 +30,14 @@ import {
 } from '@/src/types/customization'
 
 const BUCKET = 'advanced-customization'
+const MAX_IMAGES_PER_STORE = 60
 
-// Verifica sesión + propiedad del local (mismo patrón que updateStoreSettings)
+// Verifica sesión + propiedad del local + Plan Pro activo
 async function requireStoreOwner(storeId: string) {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error('Sesión expirada')
-
-    const store = await prisma.store.findFirst({
-        where: { id: storeId, userId: user.id },
+    const { user, store } = await requireStoreAccess(storeId, {
+        requireProFeature: 'customization',
     })
-    if (!store) throw new Error('Acceso denegado')
-
+    const supabase = await createClient()
     return { user, store, supabase }
 }
 
@@ -120,15 +120,18 @@ export async function getTemplates(scope?: TemplateScope, sectionType?: SectionT
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) throw new Error('Sesión expirada')
 
+    const validScope = scope === 'FULL_PAGE' || scope === 'SECTION' ? scope : undefined
+    const parsedType = sectionType ? sectionTypeSchema.safeParse(sectionType) : null
+    const validSectionType = parsedType?.success ? parsedType.data : undefined
+
     return prisma.customizationTemplate.findMany({
         where: {
             AND: [
-                ...(scope ? [{ scope }] : []),
-                ...(sectionType ? [{ sectionType }] : []),
+                ...(validScope ? [{ scope: validScope }] : []),
+                ...(validSectionType ? [{ sectionType: validSectionType }] : []),
                 { OR: [{ isPublic: true }, { store: { userId: user.id } }] },
             ],
         },
-        // isPublic=false (propias) primero, luego alfabético
         orderBy: [{ isPublic: 'asc' }, { name: 'asc' }],
     })
 }
@@ -216,7 +219,7 @@ export async function applyTemplate(storeId: string, templateId: string): Promis
     return validated.data
 }
 
-// Guarda la configuración como plantilla privada del store (isPublic=false por defecto)
+// Guarda la configuración como plantilla privada del store (SIEMPRE isPublic=false)
 export async function saveAsTemplate(storeId: string, templateData: unknown) {
     await requireStoreOwner(storeId)
 
@@ -232,9 +235,9 @@ export async function saveAsTemplate(storeId: string, templateData: unknown) {
             description: data.description ?? null,
             scope: data.scope,
             sectionType: data.sectionType ?? null,
-            previewUrl: data.previewUrl ?? generatePreviewUrl(data.name),
+            previewUrl: data.previewUrl || generatePreviewUrl(data.name),
             configJson: data.configJson as Prisma.InputJsonValue,
-            isPublic: data.isPublic ?? false,
+            isPublic: false,
             storeId,
         },
     })
@@ -244,30 +247,38 @@ export async function saveAsTemplate(storeId: string, templateData: unknown) {
     return created
 }
 
-const IMAGE_EXT_BY_MIME: Record<string, string> = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-    'image/gif': 'gif',
-}
-
-// Sube al bucket advanced-customization ({storeId}/{uuid}.{ext}), crea el
-// registro CustomizationImage y retorna la URL pública de la imagen.
+// Sube al bucket advanced-customization ({storeId}/{uuid}.{ext}), valida magic bytes y cuota
 export async function uploadCustomizationImage(storeId: string, file: File, altText?: string): Promise<string> {
     const { supabase } = await requireStoreOwner(storeId)
+
+    const currentCount = await prisma.customizationImage.count({ where: { storeId } })
+    if (currentCount >= MAX_IMAGES_PER_STORE) {
+        throw new Error(`Alcanzaste el límite máximo de ${MAX_IMAGES_PER_STORE} imágenes personalizadas.`)
+    }
 
     const parsed = uploadImageSchema.safeParse({ file, altText })
     if (!parsed.success) {
         throw new Error(parsed.error.issues[0]?.message ?? 'Imagen inválida')
     }
 
-    const path = `${storeId}/${crypto.randomUUID()}.${IMAGE_EXT_BY_MIME[parsed.data.file.type]}`
+    const validated = await validateImageFile(parsed.data.file, {
+        maxBytes: Math.min(CUSTOMIZATION_MAX_IMAGE_BYTES, 5 * 1024 * 1024),
+        allowGif: true,
+    })
+    if (!validated.ok) {
+        throw new Error(validated.error)
+    }
 
-    const { error } = await supabase.storage.from(BUCKET).upload(path, parsed.data.file, {
-        contentType: parsed.data.file.type,
+    const path = `${storeId}/${crypto.randomUUID()}.${validated.ext}`
+
+    const { error } = await supabase.storage.from(BUCKET).upload(path, validated.buffer, {
+        contentType: validated.mime,
         upsert: false,
     })
-    if (error) throw new Error(`No se pudo subir la imagen: ${error.message}`)
+    if (error) {
+        console.error('[customization] Error subiendo imagen:', error)
+        throw new Error('No se pudo subir la imagen. Intenta nuevamente.')
+    }
 
     const { data } = supabase.storage.from(BUCKET).getPublicUrl(path)
 
@@ -306,12 +317,14 @@ export async function saveCustomizationLayout(storeId: string, layoutJson: unkno
     const orphans = storedImages.filter((image) => !referenced.has(image.url))
 
     if (orphans.length > 0) {
-        // Si falla el borrado del bucket (bucket aún no existe, red, etc.)
-        // no bloqueamos el guardado: se reintenta en el próximo save.
-        await supabase.storage.from(BUCKET).remove(orphans.map((image) => toStoragePath(image.bucketPath)))
-        await prisma.customizationImage.deleteMany({
-            where: { id: { in: orphans.map((image) => image.id) } },
-        })
+        const { error: removeError } = await supabase.storage
+            .from(BUCKET)
+            .remove(orphans.map((image) => toStoragePath(image.bucketPath)))
+        if (!removeError) {
+            await prisma.customizationImage.deleteMany({
+                where: { id: { in: orphans.map((image) => image.id) } },
+            })
+        }
     }
 
     revalidateMenu(store.slug)
@@ -377,12 +390,14 @@ export async function deleteCustomizationImage(imageId: string): Promise<void> {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) throw new Error('Sesión expirada')
 
-    const image = await prisma.customizationImage.findUnique({
-        where: { id: imageId },
-        include: { store: { select: { userId: true, slug: true } } },
+    const image = await prisma.customizationImage.findFirst({
+        where: { id: imageId, store: { userId: user.id } },
+        include: { store: { include: { plan: true } } },
     })
-    if (!image) throw new Error('Imagen no encontrada')
-    if (image.store.userId !== user.id) throw new Error('Acceso denegado')
+    if (!image) throw new Error('Imagen no encontrada o sin permisos')
+    if (!getSubscriptionInfo(image.store).canAccessCustomization) {
+        throw new Error('Esta funcionalidad requiere el Plan Pro activo.')
+    }
 
     // El file puede no existir ya (borrado previo): no bloqueamos el cleanup
     await supabase.storage.from(BUCKET).remove([toStoragePath(image.bucketPath)])

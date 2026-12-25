@@ -47,8 +47,8 @@ export default function MyTables({ storeId, slug, themeColor = '#FF5630' }: MyTa
         })
 
         const channel = supabase
-            .channel(`my-tables-${storeId}`)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'Table' }, () => {
+            .channel(`tables-${storeId}`)
+            .on('broadcast', { event: 'table-change' }, () => {
                 if (!cancelled) refresh()
             })
             .subscribe()

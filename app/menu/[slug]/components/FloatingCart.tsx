@@ -420,14 +420,17 @@ export default function FloatingCart({
                 customerName: customerName.trim() || undefined,
                 customerCedula: effectiveRequireCedula ? customerCedula.trim() : undefined,
                 items: items.map((item) => ({
+                    productId: item.productId,
                     name: item.name,
                     quantity: Number(item.quantity) || 1,
                     price: Number(item.price) || 0,
                     notes: item.notes,
+                    selectedOptionIds: item.selectedOptions?.map((o) => o.id) || [],
                     selectedOptions: item.selectedOptions,
                 })),
                 total: Number(totalPrice) || 0,
                 deliveryType: isTableOrder ? 'dinein' : deliveryType,
+                deliveryZoneId: !isTableOrder && deliveryType === 'delivery' ? (selectedZoneId || null) : null,
                 notes: orderNotes.trim(),
                 tableToken: tableToken ?? undefined,
                 source: isTableOrder ? (orderMode === 'waiter' ? 'waiter' : 'table') : 'whatsapp',
@@ -467,8 +470,9 @@ export default function FloatingCart({
             return;
         }
 
-        // Usar location.href para redirigir a WhatsApp
-        window.location.href = `https://wa.me/${whatsapp}?text=${textoCodificado}`;
+        // Sanitizar WhatsApp a solo dígitos antes de redirigir a wa.me
+        const cleanWhatsapp = (whatsapp || '').replace(/\D/g, '');
+        window.location.href = `https://wa.me/${cleanWhatsapp}?text=${textoCodificado}`;
 
         setIsSubmitting(false);
         setIsOpen(false);

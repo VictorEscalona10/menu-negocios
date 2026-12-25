@@ -72,7 +72,16 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
                 <div className="flex items-center justify-between px-1">
                     <label className="text-sm font-bold text-zinc-800" htmlFor="password">Contraseña</label>
                     <Link
-                        href={email.trim() ? `/forgot-password?email=${encodeURIComponent(email.trim())}` : "/forgot-password"}
+                        href="/forgot-password"
+                        onClick={() => {
+                            if (email.trim() && typeof window !== "undefined") {
+                                try {
+                                    window.sessionStorage.setItem("komy_recovery_email", email.trim().toLowerCase())
+                                } catch {
+                                    // Ignorar si sessionStorage no está disponible
+                                }
+                            }
+                        }}
                         className="text-xs font-bold text-zinc-500 hover:text-black transition-colors"
                     >
                         ¿Olvidaste tu contraseña?

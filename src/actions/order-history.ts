@@ -7,7 +7,7 @@
 
 import { Prisma } from '@prisma/client'
 import { prisma } from '@/lib/prisma'
-import { verifyStoreOwnership } from '@/src/actions/subscription'
+import { requireStoreAccess } from '@/lib/subscription-server'
 import { getSubscriptionInfo } from '@/lib/subscription'
 import {
     AnalyticsDateRange,
@@ -347,11 +347,11 @@ function buildOrderConditions(
         if (digits) {
             const digitsLike = `%${digits}%`
             conditions.push(Prisma.sql`(
-                customer_name ILIKE ${like}
-                OR COALESCE(customer_cedula, '') ILIKE ${digitsLike}
+                customer_name ILIKE ${like} ESCAPE '\\'
+                OR COALESCE(customer_cedula, '') ILIKE ${digitsLike} ESCAPE '\\'
             )`)
         } else {
-            conditions.push(Prisma.sql`customer_name ILIKE ${like}`)
+            conditions.push(Prisma.sql`customer_name ILIKE ${like} ESCAPE '\\'`)
         }
     }
 
@@ -392,7 +392,7 @@ export async function getStoreOrdersHistory(
     query: OrdersHistoryQuery
 ): Promise<OrdersHistoryResponse> {
     try {
-        const { store } = await verifyStoreOwnership(query.storeId)
+        const { store } = await requireStoreAccess(query.storeId, { allowBlocked: true })
 
         const subscription = getSubscriptionInfo(store)
         if (subscription.isBlocked) {
@@ -403,7 +403,7 @@ export async function getStoreOrdersHistory(
         }
 
         const isPro = Boolean(subscription.canAccessPro)
-        const allTime = query.allTime === true
+        const allTime = isPro && query.allTime === true
         const status = parseStatus(query.status)
         const search = normalizeSearch(query.search)
         const pageSize = clampInt(query.pageSize, 5, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE)
@@ -529,8 +529,7 @@ export async function getStoreOrdersHistory(
         }
     } catch (error) {
         console.error('[getStoreOrdersHistory] Error:', error)
-        const message = error instanceof Error ? error.message : 'Error interno al consultar el historial'
-        return { success: false, error: message }
+        return { success: false, error: 'Error interno al consultar el historial' }
     }
 }
 
@@ -540,7 +539,7 @@ export async function getStoreOrdersHistory(
 
 export async function getStoreCustomers(query: CustomersQuery): Promise<CustomersResponse> {
     try {
-        const { store } = await verifyStoreOwnership(query.storeId)
+        const { store } = await requireStoreAccess(query.storeId, { allowBlocked: true })
 
         const subscription = getSubscriptionInfo(store)
         if (subscription.isBlocked) {
@@ -551,9 +550,8 @@ export async function getStoreCustomers(query: CustomersQuery): Promise<Customer
         }
 
         const isPro = Boolean(subscription.canAccessPro)
-        // Por defecto el directorio cubre TODO el historial; la UI ofrece
-        // limitarlo al período seleccionado con `allTime: false`.
-        const allTime = query.allTime !== false
+        // Solo Plan Pro puede consultar historial completo sin límite de período
+        const allTime = isPro && query.allTime !== false
         const sort = parseSort(query.sort)
         const search = normalizeSearch(query.search)
         const pageSize = clampInt(query.pageSize, 5, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE)
@@ -728,7 +726,6 @@ export async function getStoreCustomers(query: CustomersQuery): Promise<Customer
         }
     } catch (error) {
         console.error('[getStoreCustomers] Error:', error)
-        const message = error instanceof Error ? error.message : 'Error interno al consultar clientes'
-        return { success: false, error: message }
+        return { success: false, error: 'Error interno al consultar clientes' }
     }
 }

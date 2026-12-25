@@ -316,7 +316,7 @@ export default function SharedMenuUI({
                     <div className="flex items-center justify-center gap-2 mt-3 flex-wrap">
                         {store.instagramUrl && (
                             <a
-                                href={store.instagramUrl.startsWith('http') ? store.instagramUrl : `https://instagram.com/${store.instagramUrl.replace('@', '')}`}
+                                href={/^https?:\/\//i.test(store.instagramUrl) ? store.instagramUrl : `https://instagram.com/${encodeURIComponent(store.instagramUrl.replace(/^@/, ''))}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold backdrop-blur-md transition-transform hover:scale-105 active:scale-95 shadow-sm"
@@ -330,7 +330,7 @@ export default function SharedMenuUI({
                         )}
                         {store.tiktokUrl && (
                             <a
-                                href={store.tiktokUrl.startsWith('http') ? store.tiktokUrl : `https://tiktok.com/@${store.tiktokUrl.replace('@', '')}`}
+                                href={/^https?:\/\//i.test(store.tiktokUrl) ? store.tiktokUrl : `https://tiktok.com/@${encodeURIComponent(store.tiktokUrl.replace(/^@/, ''))}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold backdrop-blur-md transition-transform hover:scale-105 active:scale-95 shadow-sm"
@@ -344,7 +344,7 @@ export default function SharedMenuUI({
                         )}
                         {store.googleMapsUrl && (
                             <a
-                                href={store.googleMapsUrl.startsWith('http') ? store.googleMapsUrl : `https://maps.google.com/?q=${encodeURIComponent(store.googleMapsUrl)}`}
+                                href={/^https?:\/\//i.test(store.googleMapsUrl) ? store.googleMapsUrl : `https://maps.google.com/?q=${encodeURIComponent(store.googleMapsUrl)}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold backdrop-blur-md transition-transform hover:scale-105 active:scale-95 shadow-sm"

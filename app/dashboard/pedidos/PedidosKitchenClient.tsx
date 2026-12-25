@@ -214,7 +214,7 @@ export default function PedidosKitchenClient() {
 
                 const { data, error: selectError } = await supabase
                     .from('orders')
-                    .select('*')
+                    .select('id, restaurant_id, customer_name, items, total, status, table_number, waiter_name, waiter_id, source, delivered_at, delivered_by, created_at')
                     .eq('restaurant_id', user.id)
                     .neq('status', 'cancelled')
                     .gte('created_at', startOfToday.toISOString())
@@ -328,6 +328,7 @@ export default function PedidosKitchenClient() {
                     .from('orders')
                     .update({ status: 'cooking' })
                     .eq('id', orderId)
+                    .eq('restaurant_id', restaurantId ?? '')
 
                 if (error) throw error
             } catch (err: unknown) {
@@ -338,7 +339,7 @@ export default function PedidosKitchenClient() {
                 setUpdatingId(null)
             }
         },
-        [supabase]
+        [supabase, restaurantId]
     )
 
     const handleCancel = useCallback(
@@ -356,6 +357,7 @@ export default function PedidosKitchenClient() {
                     .from('orders')
                     .update({ status: 'cancelled' })
                     .eq('id', orderId)
+                    .eq('restaurant_id', restaurantId ?? '')
 
                 if (error) throw error
             } catch (err: unknown) {
@@ -366,7 +368,7 @@ export default function PedidosKitchenClient() {
                 setUpdatingId(null)
             }
         },
-        [supabase]
+        [supabase, restaurantId]
     )
 
     const handleComplete = useCallback(
@@ -383,6 +385,7 @@ export default function PedidosKitchenClient() {
                     .from('orders')
                     .update({ status: 'completed' })
                     .eq('id', orderId)
+                    .eq('restaurant_id', restaurantId ?? '')
 
                 if (error) throw error
             } catch (err: unknown) {
@@ -393,7 +396,7 @@ export default function PedidosKitchenClient() {
                 setUpdatingId(null)
             }
         },
-        [supabase]
+        [supabase, restaurantId]
     )
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -437,7 +440,7 @@ export default function PedidosKitchenClient() {
 
         const { data, error } = await supabase
             .from('orders')
-            .select('*')
+            .select('id, restaurant_id, customer_name, items, total, status, table_number, waiter_name, waiter_id, source, delivered_at, delivered_by, created_at')
             .eq('restaurant_id', restaurantId)
             .neq('status', 'cancelled')
             .gte('created_at', startOfToday.toISOString())

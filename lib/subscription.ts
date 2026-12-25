@@ -155,11 +155,13 @@ export function getSubscriptionInfo(store: StoreSubscriptionFields): Subscriptio
         }
     }
 
-    // Caso 1: Período de prueba gratuito inicial (15 días)
+    // Caso 1: Período de prueba gratuito inicial (15 días) — fail-closed si falta trialEndsAt
     if (rawStatus === 'TRIAL') {
-        if (!trialEndsAt) {
-            isTrial = true
-            daysRemaining = 15
+        if (!trialEndsAt || Number.isNaN(trialEndsAt.getTime())) {
+            status = 'EXPIRED'
+            isBlocked = true
+            blockReason = 'trial_expired'
+            daysRemaining = 0
         } else if (now.getTime() <= trialEndsAt.getTime()) {
             isTrial = true
             const msLeft = trialEndsAt.getTime() - now.getTime()
@@ -172,11 +174,13 @@ export function getSubscriptionInfo(store: StoreSubscriptionFields): Subscriptio
             daysRemaining = 0
         }
     }
-    // Caso 2: Suscripción Paga mensual (30 días)
+    // Caso 2: Suscripción Paga mensual (30 días) — fail-closed si falta currentPeriodEnd
     else if (rawStatus === 'ACTIVE') {
-        if (!currentPeriodEnd) {
-            isActivePaid = true
-            daysRemaining = 30
+        if (!currentPeriodEnd || Number.isNaN(currentPeriodEnd.getTime())) {
+            status = 'EXPIRED'
+            isBlocked = true
+            blockReason = 'grace_expired'
+            daysRemaining = 0
         } else if (now.getTime() <= currentPeriodEnd.getTime()) {
             isActivePaid = true
             const msLeft = currentPeriodEnd.getTime() - now.getTime()

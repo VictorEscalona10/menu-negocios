@@ -3,6 +3,9 @@
 import { prisma } from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/utils/supabase/server'
+import { getSubscriptionInfo } from '@/lib/subscription'
+import { validateImageFile } from '@/lib/security'
+import { checkRateLimit } from '@/lib/rate-limit'
 import {
     createImageToModel,
     createMultiviewToModel,
@@ -13,18 +16,13 @@ import {
 const BUCKET = 'models-3d'
 const MAX_PHOTOS = 3
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024
-
-const PHOTO_EXT_BY_MIME: Record<string, string> = {
-    'image/jpeg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-}
+const PHOTO_EXTS = ['jpg', 'png', 'webp'] as const
 
 export type Model3DResult = { ok: true } | { ok: false; error: string }
 
 function productSrcPaths(storeId: string, productId: string): string[] {
     return [1, 2, 3].flatMap((n) =>
-        Object.values(PHOTO_EXT_BY_MIME).map((ext) => `${storeId}/${productId}/src-${n}.${ext}`),
+        PHOTO_EXTS.map((ext) => `${storeId}/${productId}/src-${n}.${ext}`),
     )
 }
 
@@ -34,16 +32,24 @@ export type Model3DPollResult =
     | { status: 'SUCCEEDED'; modelUrl: string; thumbUrl: string | null }
     | { status: 'FAILED'; error: string }
 
-async function authProduct(productId: string) {
+async function authProduct(productId: string, options?: { requirePro?: boolean }) {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) throw new Error('No autenticado')
 
     const product = await prisma.product.findFirst({
         where: { id: productId, category: { store: { userId: user.id } } },
-        include: { category: { include: { store: true } } },
+        include: { category: { include: { store: { include: { plan: true } } } } },
     })
     if (!product) throw new Error('No autorizado')
+
+    const sub = getSubscriptionInfo(product.category.store)
+    if (sub.isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
+    }
+    if (options?.requirePro && !sub.canAccessPro) {
+        throw new Error('La generación de modelos 3D requiere el Plan Pro activo.')
+    }
 
     return { product, supabase, storeId: product.category.storeId }
 }
@@ -51,21 +57,41 @@ async function authProduct(productId: string) {
 async function uploadToBucket(
     supabase: Awaited<ReturnType<typeof createClient>>,
     path: string,
-    data: Blob | File,
+    data: Blob | Buffer,
     contentType: string,
 ): Promise<string> {
     const { error } = await supabase.storage.from(BUCKET).upload(path, data, {
         contentType,
         upsert: true,
     })
-    if (error) throw new Error(`No se pudo subir el archivo: ${error.message}`)
+    if (error) {
+        console.error('[model3d] Error subiendo archivo:', error)
+        throw new Error('No se pudo subir el archivo al almacenamiento.')
+    }
     const { data: publicUrl } = supabase.storage.from(BUCKET).getPublicUrl(path)
     return publicUrl.publicUrl
 }
 
 export async function startModel3D(productId: string, formData: FormData): Promise<Model3DResult> {
     try {
-        const { product, supabase, storeId } = await authProduct(productId)
+        const { product, supabase, storeId } = await authProduct(productId, { requirePro: true })
+
+        // Evitar doble consumo de API paga mientras ya existe una generación en curso
+        if (product.model3dStatus === 'PROCESSING') {
+            return { ok: false, error: 'Este producto ya tiene una conversión 3D en proceso.' }
+        }
+
+        // Rate limit por negocio para prevenir drenaje de saldo de la API de Tripo 3D
+        const rl = checkRateLimit(`model3d:${storeId}`, {
+            limit: 5,
+            windowMs: 60 * 60 * 1000, // máximo 5 generaciones por hora por tienda
+        })
+        if (!rl.allowed) {
+            return {
+                ok: false,
+                error: 'Alcanzaste el límite temporal de generaciones 3D. Intenta más tarde.',
+            }
+        }
 
         const photos = formData.getAll('photos').filter(
             (f): f is File => f instanceof File && f.size > 0,
@@ -77,22 +103,24 @@ export async function startModel3D(productId: string, formData: FormData): Promi
             if (photos.length > MAX_PHOTOS) {
                 return { ok: false, error: `Máximo ${MAX_PHOTOS} fotos` }
             }
+
+            // Validar magic bytes y tamaño real de cada foto antes de subir
+            const validatedPhotos = []
             for (const photo of photos) {
-                if (!PHOTO_EXT_BY_MIME[photo.type]) {
-                    return { ok: false, error: 'Formato no válido. Solo JPEG, PNG o WEBP.' }
+                const check = await validateImageFile(photo, { maxBytes: MAX_PHOTO_BYTES })
+                if (!check.ok) {
+                    return { ok: false, error: check.error }
                 }
-                if (photo.size > MAX_PHOTO_BYTES) {
-                    return { ok: false, error: 'Cada foto debe pesar 8MB o menos.' }
-                }
+                validatedPhotos.push(check)
             }
 
             await supabase.storage.from(BUCKET).remove(productSrcPaths(storeId, productId))
 
             sourceUrls = []
-            for (let i = 0; i < photos.length; i++) {
-                const photo = photos[i]
-                const path = `${storeId}/${productId}/src-${i + 1}.${PHOTO_EXT_BY_MIME[photo.type]}`
-                sourceUrls.push(await uploadToBucket(supabase, path, photo, photo.type))
+            for (let i = 0; i < validatedPhotos.length; i++) {
+                const validated = validatedPhotos[i]
+                const path = `${storeId}/${productId}/src-${i + 1}.${validated.ext}`
+                sourceUrls.push(await uploadToBucket(supabase, path, validated.buffer, validated.mime))
             }
         } else if (product.model3dSources.length > 0) {
             sourceUrls = product.model3dSources
@@ -125,13 +153,22 @@ export async function startModel3D(productId: string, formData: FormData): Promi
         revalidatePath('/dashboard/products')
         return { ok: true }
     } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : 'Error inesperado' }
+        console.error('[model3d] startModel3D error:', error)
+        const safe =
+            error instanceof Error &&
+            (error.message.includes('Plan Pro') ||
+                error.message.includes('suscripción') ||
+                error.message === 'No autenticado' ||
+                error.message === 'No autorizado')
+                ? error.message
+                : 'No se pudo iniciar la conversión 3D. Intenta nuevamente.'
+        return { ok: false, error: safe }
     }
 }
 
 export async function pollModel3D(productId: string): Promise<Model3DPollResult> {
     try {
-        const { product, supabase, storeId } = await authProduct(productId)
+        const { product, supabase, storeId } = await authProduct(productId, { requirePro: true })
 
         if (!product.model3dStatus) return { status: 'NONE' }
         if (product.model3dStatus === 'SUCCEEDED' && product.model3dUrl) {
@@ -148,12 +185,13 @@ export async function pollModel3D(productId: string): Promise<Model3DPollResult>
         } catch (error) {
             const message = error instanceof Error ? error.message : ''
             if (message.startsWith('Error de la API de Tripo')) {
+                const publicErr = 'El servicio de generación 3D reportó un error. Intenta nuevamente.'
                 await prisma.product.update({
                     where: { id: productId },
-                    data: { model3dStatus: 'FAILED', model3dError: message },
+                    data: { model3dStatus: 'FAILED', model3dError: publicErr },
                 })
                 revalidatePath('/dashboard/products')
-                return { status: 'FAILED', error: message }
+                return { status: 'FAILED', error: publicErr }
             }
             return { status: 'PROCESSING', progress: 0 }
         }
@@ -166,7 +204,7 @@ export async function pollModel3D(productId: string): Promise<Model3DPollResult>
         if (task.status === 'success') {
             const modelUrl = task.output?.model_url
             if (!modelUrl) {
-                const error = 'Tripo terminó la tarea pero no devolvió el modelo'
+                const error = 'No se recibió el archivo del modelo 3D generado.'
                 await prisma.product.update({
                     where: { id: productId },
                     data: { model3dStatus: 'FAILED', model3dError: error },
@@ -213,13 +251,13 @@ export async function pollModel3D(productId: string): Promise<Model3DPollResult>
         }
 
         const errorByStatus: Record<string, string> = {
-            failed: 'Tripo no pudo generar el modelo',
-            banned: 'La tarea fue rechazada por la política de contenido',
+            failed: 'No se pudo generar el modelo 3D',
+            banned: 'La imagen fue rechazada por la política de contenido',
             expired: 'La tarea expiró',
             cancelled: 'La tarea fue cancelada',
             unknown: 'No se pudo determinar el estado de la tarea',
         }
-        const error = errorByStatus[task.status] || `La tarea terminó con estado "${task.status}"`
+        const error = errorByStatus[task.status] || 'La generación del modelo 3D no pudo completarse'
         await prisma.product.update({
             where: { id: productId },
             data: { model3dStatus: 'FAILED', model3dError: error },
@@ -259,6 +297,7 @@ export async function deleteModel3D(productId: string): Promise<Model3DResult> {
         revalidatePath('/dashboard/products')
         return { ok: true }
     } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : 'Error inesperado' }
+        console.error('[model3d] deleteModel3D error:', error)
+        return { ok: false, error: 'No se pudo eliminar el modelo 3D.' }
     }
 }

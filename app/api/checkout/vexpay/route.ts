@@ -1,9 +1,12 @@
 // app/api/checkout/vexpay/route.ts
 // Crea una sesión de checkout en VEXPay y retorna la URL de pago
+import crypto from 'crypto'
 import { NextRequest } from 'next/server'
 import { createClient } from '@/utils/supabase/server'
 import { prisma } from '@/lib/prisma'
 import { getVexpayClient, VEXPAY_ENABLED } from '@/lib/vexpay'
+import { resolveSafeOriginFromHeaders } from '@/lib/security'
+import { checkRateLimit } from '@/lib/rate-limit'
 
 export async function POST(request: NextRequest) {
   if (!VEXPAY_ENABLED) {
@@ -26,8 +29,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const { storeId, planCode } = body as { storeId: string; planCode: string }
 
-    if (!storeId || !planCode) {
-      return Response.json({ error: 'Faltan storeId o planCode' }, { status: 400 })
+    if (!storeId || typeof storeId !== 'string' || (planCode !== 'BASIC' && planCode !== 'PRO')) {
+      return Response.json({ error: 'Parámetros storeId o planCode inválidos' }, { status: 400 })
     }
 
     // 3. Verificar que el usuario es dueño del store
@@ -40,21 +43,36 @@ export async function POST(request: NextRequest) {
       return Response.json({ error: 'No tienes permisos sobre este negocio' }, { status: 403 })
     }
 
-    // 4. Buscar el plan en la DB
+    if (store.isActive === false) {
+      return Response.json({ error: 'Tu negocio se encuentra pausado.' }, { status: 403 })
+    }
+
+    const rl = checkRateLimit(`vexpay-checkout:${store.id}`, {
+      limit: 5,
+      windowMs: 10 * 60 * 1000,
+    })
+    if (!rl.allowed) {
+      return Response.json(
+        { error: `Demasiados intentos de pago. Espera ${rl.retryAfterSec} segundos.` },
+        { status: 429 }
+      )
+    }
+
+    // 4. Buscar el plan activo en la DB
     const plan = await prisma.plan.findUnique({
       where: { code: planCode },
     })
 
-    if (!plan) {
-      return Response.json({ error: `Plan "${planCode}" no encontrado` }, { status: 404 })
+    if (!plan || !plan.isActive) {
+      return Response.json({ error: 'Plan no disponible' }, { status: 404 })
     }
 
-    // 5. Determinar la URL base (producción vs desarrollo)
-    const envUrl = process.env.NEXT_PUBLIC_URL?.trim()
-    const baseUrl = envUrl ? envUrl : request.nextUrl.origin
+    // 5. Determinar la URL base de forma segura
+    const baseUrl = resolveSafeOriginFromHeaders(request.headers)
 
-    // 6. Crear referencia única para esta transacción
-    const reference = `sub_${store.id}_${planCode}_${Date.now()}`
+    // 6. Crear referencia única criptográfica para esta transacción
+    const nonce = crypto.randomBytes(8).toString('hex')
+    const reference = `sub_${store.id}_${planCode}_${nonce}`
 
     const vexpay = getVexpayClient()
 
@@ -111,7 +129,6 @@ export async function POST(request: NextRequest) {
     })
   } catch (err) {
     console.error('[VEXPay Checkout] Error:', err)
-    const message = err instanceof Error ? err.message : 'Error interno del servidor'
-    return Response.json({ error: message }, { status: 500 })
+    return Response.json({ error: 'No se pudo iniciar la sesión de pago. Intenta nuevamente.' }, { status: 500 })
   }
 }

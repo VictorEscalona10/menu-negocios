@@ -94,18 +94,26 @@ const SOCIAL_ICON: Record<SocialPlatform['type'], LucideIcon> = {
 
 function socialHref(platform: SocialPlatform): string {
     const raw = platform.url.trim()
-    if (/^https?:\/\//i.test(raw)) return raw
+    if (/^https?:\/\//i.test(raw)) {
+        try {
+            const parsed = new URL(raw)
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString()
+        } catch {
+            return '#'
+        }
+    }
     switch (platform.type) {
         case 'instagram':
-            return `https://instagram.com/${raw.replace('@', '')}`
+            return `https://instagram.com/${encodeURIComponent(raw.replace(/^@/, ''))}`
         case 'tiktok':
-            return `https://tiktok.com/@${raw.replace('@', '')}`
+            return `https://tiktok.com/@${encodeURIComponent(raw.replace(/^@/, ''))}`
         case 'maps':
             return `https://maps.google.com/?q=${encodeURIComponent(raw)}`
         case 'whatsapp':
             return `https://wa.me/${raw.replace(/[^\d]/g, '')}`
         default:
-            return raw
+            // Nunca devolver URLs sin protocolo http(s) (bloquea javascript:/data:)
+            return '#'
     }
 }
 

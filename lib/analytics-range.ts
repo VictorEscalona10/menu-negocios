@@ -38,8 +38,9 @@ export function normalizeAnalyticsRange(
     range: AnalyticsDateRange,
     isPro: boolean
 ): AnalyticsDateRange {
-    if (isPro) return range
-    return range === '30d' ? '30d' : '7d'
+    const valid = parseAnalyticsDateRange(range)
+    if (isPro) return valid
+    return valid === '30d' ? '30d' : '7d'
 }
 
 /**
@@ -110,6 +111,15 @@ export function resolveDateRange(
                 endDate = new Date(parsedTo.getTime())
                 endDate.setUTCHours(23, 59, 59, 999)
                 endExclusive = new Date(parsedTo.getTime() + DAY_MS)
+            }
+
+            // Acotar el rango personalizado a un máximo de 366 días para evitar escaneos masivos
+            const maxSpanMs = 366 * DAY_MS
+            if (endExclusive.getTime() - startDate.getTime() > maxSpanMs) {
+                startDate = new Date(endExclusive.getTime() - maxSpanMs)
+            }
+            if (startDate.getTime() > endDate.getTime()) {
+                startDate = new Date(endDate.getTime() - 7 * DAY_MS)
             }
             break
         }

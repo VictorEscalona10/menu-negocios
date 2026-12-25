@@ -253,9 +253,36 @@ export const CUSTOMIZATION_MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
 const cssColor = z
   .string()
   .regex(
-    /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))$/,
-    'Color inválido (usa formato hex, ej: #ff5630, o rgba)',
+    /^(#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|rgba?\(\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/,
+    'Color inválido (usa formato hex, ej: #ff5630, o rgba numérico)',
   );
+
+function isSafeHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+const optionalSafeUrl = z
+  .string()
+  .trim()
+  .max(2048, 'URL demasiado larga')
+  .refine((val) => val === '' || isSafeHttpUrl(val), 'La URL debe usar http:// o https://')
+  .optional();
+
+const safeImageUrl = z
+  .string()
+  .trim()
+  .max(2048, 'URL de imagen demasiado larga')
+  .refine((val) => val === '' || isSafeHttpUrl(val), 'La URL de imagen debe usar http:// o https://');
+
+const SAFE_SOCIAL_HANDLE_RE = /^@?[a-zA-Z0-9._\-+]{1,60}$/;
 
 export const customizationModeSchema = z.enum(['THEME', 'AVANCED']);
 
@@ -301,8 +328,8 @@ export const headerSectionSchema = z.object({
   showLogo: z.boolean(),
   layout: z.enum(['centered', 'inline']),
   style: z.enum(['classic', 'minimal', 'editorial']).default('classic'),
-  title: z.string().optional(),
-  subtitle: z.string().optional(),
+  title: z.string().max(120).optional(),
+  subtitle: z.string().max(240).optional(),
   bgColor: cssColor.optional(),
   textColor: cssColor.optional(),
 });
@@ -311,7 +338,7 @@ export const categoryNavSectionSchema = z.object({
   style: z.enum(['pills', 'tabs', 'minimal']),
   sticky: z.boolean(),
   showCount: z.boolean(),
-  heading: z.string().optional(),
+  heading: z.string().max(120).optional(),
   bgColor: cssColor.optional(),
   textColor: cssColor.optional(),
 });
@@ -328,46 +355,46 @@ export const menuSectionSchema = z.object({
   columns: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   gap: z.enum(['sm', 'md', 'lg']),
   cardStyle: z.enum(['default', 'outlined', 'filled']),
-  heading: z.string().optional(),
-  subheading: z.string().optional(),
+  heading: z.string().max(120).optional(),
+  subheading: z.string().max(240).optional(),
   bgColor: cssColor.optional(),
   textColor: cssColor.optional(),
 });
 
 export const textSectionSchema = z.object({
-  heading: z.string().optional(),
-  subheading: z.string().optional(),
-  body: z.string({ message: 'El texto es obligatorio' }),
+  heading: z.string().max(160).optional(),
+  subheading: z.string().max(240).optional(),
+  body: z.string({ message: 'El texto es obligatorio' }).max(5000, 'Texto demasiado largo'),
   fontSize: z.enum(['sm', 'md', 'lg', 'xl', '2xl']),
   textAlign: z.enum(['left', 'center', 'right']),
   textColor: cssColor.optional(),
   bgColor: cssColor.optional(),
-  padding: z.string(),
+  padding: z.string().max(40),
 });
 
 export const imageSectionSchema = z.object({
-  imageUrl: z.string(),
-  alt: z.string(),
+  imageUrl: safeImageUrl,
+  alt: z.string().max(200),
   opacity: z.number().min(0, 'Opacidad mínima 0').max(1, 'Opacidad máxima 1'),
-  overlayText: z.string().optional(),
-  overlaySubheading: z.string().optional(),
+  overlayText: z.string().max(200).optional(),
+  overlaySubheading: z.string().max(240).optional(),
   overlaySubheadingColor: cssColor.optional(),
-  ctaText: z.string().optional(),
-  ctaUrl: z.string().optional(),
-  borderRadius: z.string(),
+  ctaText: z.string().max(80).optional(),
+  ctaUrl: optionalSafeUrl,
+  borderRadius: z.string().max(40),
   height: z.enum(['auto', 'sm', 'md', 'lg']),
   bgColor: cssColor.optional(),
   textColor: cssColor.optional(),
 });
 
 export const carouselItemSchema = z.object({
-  id: z.string().min(1, 'El item necesita un id'),
-  imageUrl: z.string(),
+  id: z.string().min(1, 'El item necesita un id').max(80),
+  imageUrl: safeImageUrl,
   opacity: z.number().min(0, 'Opacidad mínima 0').max(1, 'Opacidad máxima 1'),
-  overlayText: z.string().optional(),
-  overlaySubheading: z.string().optional(),
-  ctaText: z.string().optional(),
-  ctaUrl: z.string().optional(),
+  overlayText: z.string().max(200).optional(),
+  overlaySubheading: z.string().max(240).optional(),
+  ctaText: z.string().max(80).optional(),
+  ctaUrl: optionalSafeUrl,
 });
 
 export const carouselSectionSchema = z.object({
@@ -383,27 +410,59 @@ export const carouselSectionSchema = z.object({
     .union([z.literal(1), z.literal(2), z.literal(3)])
     .default(3),
   height: z.enum(['sm', 'md', 'lg']).default('sm'),
-  items: z.array(carouselItemSchema),
+  items: z.array(carouselItemSchema).max(20, 'Máximo 20 elementos en el carrusel'),
   bgColor: cssColor.optional(),
   textColor: cssColor.optional(),
 });
 
-export const socialPlatformSchema = z.object({
-  id: z.string().min(1, 'La red social necesita un id'),
-  type: z.enum(['instagram', 'tiktok', 'whatsapp', 'maps', 'custom']),
-  url: z.string().min(1, 'La URL es obligatoria'),
-  label: z.string().optional(),
-});
+export const socialPlatformSchema = z
+  .object({
+    id: z.string().min(1, 'La red social necesita un id').max(80),
+    type: z.enum(['instagram', 'tiktok', 'whatsapp', 'maps', 'custom']),
+    url: z.string().trim().min(1, 'La URL es obligatoria').max(500, 'URL demasiado larga'),
+    label: z.string().max(80).optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.type === 'custom' || val.type === 'maps') {
+      if (!isSafeHttpUrl(val.url)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['url'],
+          message: 'El enlace debe comenzar con http:// o https://',
+        });
+      }
+      return;
+    }
+    if (val.type === 'whatsapp') {
+      const digits = val.url.replace(/\D/g, '');
+      if (digits.length < 7 && !isSafeHttpUrl(val.url)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['url'],
+          message: 'Ingresa un número de WhatsApp o enlace https:// válido',
+        });
+      }
+      return;
+    }
+    // instagram / tiktok: URL http(s) o @handle seguro
+    if (!isSafeHttpUrl(val.url) && !SAFE_SOCIAL_HANDLE_RE.test(val.url)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['url'],
+        message: 'Ingresa un @usuario válido o una URL http(s)://',
+      });
+    }
+  });
 
 export const socialSectionSchema = z.object({
-  platforms: z.array(socialPlatformSchema),
+  platforms: z.array(socialPlatformSchema).max(20, 'Máximo 20 redes sociales'),
   layout: z.enum(['row', 'grid']),
   iconSize: z.enum(['sm', 'md', 'lg']),
   showLabels: z.boolean(),
   align: z.enum(['left', 'center', 'right']).optional(),
   bgColor: cssColor.optional(),
   textColor: cssColor.optional(),
-  padding: z.string().optional(),
+  padding: z.string().max(40).optional(),
 });
 
 const sectionSchemaFor = (type: z.infer<typeof sectionTypeSchema>) => {
@@ -444,7 +503,7 @@ export const sectionSchema = z.discriminatedUnion('type', [
 export const saveLayoutSchema = z.object({
   version: z.literal(1, { message: 'Versión de layout no soportada' }),
   global: globalStyleSchema,
-  sections: z.array(sectionSchema),
+  sections: z.array(sectionSchema).max(40, 'Máximo 40 secciones por menú'),
   deviceView: deviceViewSchema.default('desktop'),
 });
 
@@ -454,9 +513,8 @@ export const templateSchema = z
     description: z.string().max(300, 'Máximo 300 caracteres').nullish(),
     scope: z.enum(['FULL_PAGE', 'SECTION']),
     sectionType: sectionTypeSchema.nullish(),
-    previewUrl: z.string().min(1, 'La imagen de preview es obligatoria').optional(),
+    previewUrl: optionalSafeUrl,
     configJson: z.unknown(),
-    isPublic: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
     const config = value.configJson;
@@ -469,17 +527,45 @@ export const templateSchema = z
       return;
     }
 
-    if (value.scope !== 'FULL_PAGE') return;
+    if (value.scope === 'FULL_PAGE') {
+      const parsed = saveLayoutSchema.safeParse(config);
+      if (parsed.success) return;
 
-    const parsed = saveLayoutSchema.safeParse(config);
-    if (parsed.success) return;
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['configJson', ...issue.path],
+          message: issue.message,
+        });
+      }
+      return;
+    }
 
-    for (const issue of parsed.error.issues) {
+    // Validar estrictamente configJson cuando scope === 'SECTION'
+    if (!value.sectionType) {
       ctx.addIssue({
         code: 'custom',
-        path: ['configJson', ...issue.path],
-        message: issue.message,
+        path: ['sectionType'],
+        message: 'sectionType es obligatorio para plantillas de sección',
       });
+      return;
+    }
+
+    const parsedSection = sectionSchema.safeParse({
+      id: 'template-section',
+      type: value.sectionType,
+      visible: true,
+      alignment: 'full',
+      config,
+    });
+    if (!parsedSection.success) {
+      for (const issue of parsedSection.error.issues) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['configJson', ...issue.path],
+          message: issue.message,
+        });
+      }
     }
   });
 

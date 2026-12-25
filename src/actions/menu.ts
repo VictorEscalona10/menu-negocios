@@ -1,40 +1,61 @@
 // src/actions/menu.ts
 'use server'
 
+import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
 import { revalidatePath } from 'next/cache'
 import { revalidateMenu } from '@/lib/menu'
 import { createClient } from '@/utils/supabase/server'
+import { getSubscriptionInfo } from '@/lib/subscription'
+import { requireStoreAccess } from '@/lib/subscription-server'
+import { validateImageFile } from '@/lib/security'
 import { z } from 'zod'
 
+const categoryNameSchema = z
+    .string({ message: 'Nombre de categoría inválido' })
+    .trim()
+    .min(1, 'El nombre de la categoría es obligatorio')
+    .max(80, 'El nombre de la categoría no puede superar los 80 caracteres')
+
 const productSchema = z.object({
-    name: z.string({ message: "Nombre inválido o ausente" })
-        .min(1, "El nombre es obligatorio"),
-    description: z.union([z.string(), z.null()]).optional().transform(v => !v ? null : String(v)),
-    price: z.coerce.number({ message: "El precio debe ser un número válido" })
-        .min(0, "El precio no puede ser negativo"),
-    categoryId: z.string({ message: "Categoría inválida o ausente" })
-        .min(1, "La categoría es obligatoria"),
+    name: z
+        .string({ message: 'Nombre inválido o ausente' })
+        .trim()
+        .min(1, 'El nombre es obligatorio')
+        .max(120, 'El nombre no puede superar los 120 caracteres'),
+    description: z
+        .union([z.string(), z.null()])
+        .optional()
+        .transform((v) => {
+            if (!v) return null
+            const trimmed = String(v).trim()
+            return trimmed ? trimmed.slice(0, 600) : null
+        }),
+    price: z.coerce
+        .number({ message: 'El precio debe ser un número válido' })
+        .finite('El precio debe ser un número finito')
+        .min(0, 'El precio no puede ser negativo')
+        .max(100000, 'El precio excede el máximo permitido'),
+    categoryId: z
+        .string({ message: 'Categoría inválida o ausente' })
+        .uuid('Identificador de categoría inválido'),
 })
 
+const orderedIdsSchema = z.array(z.string().uuid()).min(1).max(500)
+
 export async function createCategory(storeId: string, formData: FormData) {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const { store } = await requireStoreAccess(storeId)
 
-    // Verificar propiedad del local
-    const store = await prisma.store.findFirst({
-        where: { id: storeId, userId: user.id }
-    })
-    if (!store) throw new Error("No autorizado")
-
-    const name = formData.get('name') as string
+    const parsedName = categoryNameSchema.safeParse(formData.get('name'))
+    if (!parsedName.success) {
+        throw new Error(parsedName.error.issues[0].message)
+    }
 
     await prisma.category.create({
         data: {
-            name,
-            storeId,
-        }
+            name: parsedName.data,
+            storeId: store.id,
+        },
     })
 
     revalidatePath('/dashboard/products')
@@ -43,8 +64,10 @@ export async function createCategory(storeId: string, formData: FormData) {
 
 export async function createProduct(formData: FormData) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
     const validatedData = productSchema.safeParse({
         name: formData.get('name'),
@@ -59,53 +82,49 @@ export async function createProduct(formData: FormData) {
 
     const { name, description, price, categoryId } = validatedData.data
 
-    // Campos de combo (opcionales)
     const isCombo = formData.get('isCombo') === 'on'
-    const comboBadge = (formData.get('comboBadge') as string || '').trim() || null
+    const rawComboBadge = ((formData.get('comboBadge') as string) || '').trim()
+    const comboBadge = rawComboBadge ? rawComboBadge.slice(0, 40) : null
 
-    // Verificar que la categoría pertenece al local del usuario
+    // Verificar que la categoría pertenece al local del usuario y que la suscripción está activa
     const category = await prisma.category.findFirst({
         where: {
             id: categoryId,
-            store: { userId: user.id }
+            store: { userId: user.id },
         },
-        include: { store: true }
+        include: { store: { include: { plan: true } } },
     })
-    if (!category) throw new Error("No autorizado para agregar productos a esta categoría")
-
-    // 1. Obtener el archivo de imagen
-    const imageFile = formData.get('image') as File | null
-    let imageUrl = null
-
-    // 2. Subir imagen a Supabase si existe
-    if (imageFile && imageFile.size > 0) {
-        if (imageFile.size > 2 * 1024 * 1024) {
-            throw new Error("La imagen adjunta excede el tamaño máximo permitido (2MB).");
-        }
-        if (!['image/jpeg', 'image/png', 'image/webp'].includes(imageFile.type)) {
-            throw new Error("Formato de imagen no válido. Solo se permiten JPEG, PNG o WEBP.");
-        }
-
-        const supabase = await createClient()
-        const fileExt = imageFile.name.split('.').pop()
-        const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`
-
-        const { data, error } = await supabase.storage
-            .from('products')
-            .upload(fileName, imageFile)
-
-        if (error) {
-            console.error("Error subiendo imagen de producto:", error)
-            return { error: `La imagen no pudo subirse: ${error.message}` }
-        } else {
-            const { data: { publicUrl } } = supabase.storage
-                .from('products')
-                .getPublicUrl(fileName)
-            imageUrl = publicUrl
-        }
+    if (!category) throw new Error('No autorizado para agregar productos a esta categoría')
+    if (getSubscriptionInfo(category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada. Renueva tu plan para continuar.')
     }
 
-    // 3. Crear el producto en la base de datos
+    const imageFile = formData.get('image') as File | null
+    let imageUrl: string | null = null
+
+    if (imageFile && imageFile.size > 0) {
+        const validated = await validateImageFile(imageFile, { maxBytes: 2 * 1024 * 1024 })
+        if (!validated.ok) {
+            return { error: validated.error }
+        }
+
+        const fileName = `${category.store.id}-${crypto.randomUUID()}.${validated.ext}`
+
+        const { error } = await supabase.storage
+            .from('products')
+            .upload(fileName, validated.buffer, { contentType: validated.mime })
+
+        if (error) {
+            console.error('Error subiendo imagen de producto:', error)
+            return { error: 'La imagen no pudo subirse. Intenta nuevamente.' }
+        }
+
+        const {
+            data: { publicUrl },
+        } = supabase.storage.from('products').getPublicUrl(fileName)
+        imageUrl = publicUrl
+    }
+
     await prisma.product.create({
         data: {
             name,
@@ -115,7 +134,7 @@ export async function createProduct(formData: FormData) {
             imageUrl,
             isCombo,
             comboBadge,
-        }
+        },
     })
 
     revalidatePath('/dashboard/products')
@@ -124,8 +143,10 @@ export async function createProduct(formData: FormData) {
 
 export async function updateProduct(productId: string, formData: FormData) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
     const validatedData = productSchema.safeParse({
         name: formData.get('name'),
@@ -140,81 +161,84 @@ export async function updateProduct(productId: string, formData: FormData) {
 
     const { name, description, price, categoryId } = validatedData.data
 
-    // Campos de combo (opcionales)
     const isCombo = formData.get('isCombo') === 'on'
-    const comboBadge = (formData.get('comboBadge') as string || '').trim() || null
+    const rawComboBadge = ((formData.get('comboBadge') as string) || '').trim()
+    const comboBadge = rawComboBadge ? rawComboBadge.slice(0, 40) : null
 
-    // 1. Obtener los datos actuales del producto y verificar propiedad
+    // 1. Verificar propiedad del producto actual
     const currentProduct = await prisma.product.findFirst({
         where: {
             id: productId,
-            category: { store: { userId: user.id } }
+            category: { store: { userId: user.id } },
         },
         select: {
             imageUrl: true,
-            category: { select: { store: { select: { slug: true } } } }
-        }
+            category: { select: { store: { include: { plan: true } } } },
+        },
     })
 
-    if (!currentProduct) throw new Error("No autorizado o producto no encontrado")
-
-    // 2. Obtener el nuevo archivo de imagen
-    const imageFile = formData.get('image') as File | null
-    let imageUrl = currentProduct?.imageUrl
-
-    // 3. Subir nueva imagen si existe
-    if (imageFile && imageFile.size > 0) {
-        if (imageFile.size > 2 * 1024 * 1024) {
-            throw new Error("La imagen adjunta excede el tamaño máximo permitido (2MB).");
-        }
-        if (!['image/jpeg', 'image/png', 'image/webp'].includes(imageFile.type)) {
-            throw new Error("Formato de imagen no válido. Solo se permiten JPEG, PNG o WEBP.");
-        }
-
-        const supabase = await createClient()
-
-        // Subimos la nueva imagen
-        const fileExt = imageFile.name.split('.').pop()
-        const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`
-
-        const { data, error } = await supabase.storage
-            .from('products')
-            .upload(fileName, imageFile)
-
-        if (error) {
-            console.error("Error subiendo imagen en updateProduct:", error)
-            return { error: `La imagen no pudo subirse: ${error.message}` }
-        }
-
-        if (!error) {
-            const { data: { publicUrl } } = supabase.storage
-                .from('products')
-                .getPublicUrl(fileName)
-
-            // Si había una imagen anterior, la borramos
-            if (currentProduct?.imageUrl) {
-                const oldFileName = currentProduct.imageUrl.split('/').pop()
-                if (oldFileName) {
-                    await supabase.storage.from('products').remove([oldFileName])
-                }
-            }
-
-            imageUrl = publicUrl
-        }
+    if (!currentProduct) throw new Error('No autorizado o producto no encontrado')
+    if (getSubscriptionInfo(currentProduct.category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada. Renueva tu plan para continuar.')
     }
 
-    // 4. Actualizar el producto en la base de datos
+    // 2. Prevención de IDOR: verificar que el categoryId destino también pertenece al usuario
+    const targetCategory = await prisma.category.findFirst({
+        where: {
+            id: categoryId,
+            store: { userId: user.id },
+        },
+        select: { id: true },
+    })
+    if (!targetCategory) {
+        throw new Error('No autorizado para mover el producto a esta categoría')
+    }
+
+    const imageFile = formData.get('image') as File | null
+    let imageUrl = currentProduct.imageUrl
+
+    if (imageFile && imageFile.size > 0) {
+        const validated = await validateImageFile(imageFile, { maxBytes: 2 * 1024 * 1024 })
+        if (!validated.ok) {
+            return { error: validated.error }
+        }
+
+        const fileName = `${currentProduct.category.store.id}-${crypto.randomUUID()}.${validated.ext}`
+
+        const { error } = await supabase.storage
+            .from('products')
+            .upload(fileName, validated.buffer, { contentType: validated.mime })
+
+        if (error) {
+            console.error('Error subiendo imagen en updateProduct:', error)
+            return { error: 'La imagen no pudo subirse. Intenta nuevamente.' }
+        }
+
+        const {
+            data: { publicUrl },
+        } = supabase.storage.from('products').getPublicUrl(fileName)
+
+        if (currentProduct.imageUrl) {
+            const oldFileName = currentProduct.imageUrl.split('/').pop()
+            if (oldFileName && !oldFileName.includes('..')) {
+                await supabase.storage.from('products').remove([oldFileName])
+            }
+        }
+
+        imageUrl = publicUrl
+    }
+
     await prisma.product.update({
         where: { id: productId },
         data: {
             name,
             description,
             price,
-            categoryId,
+            categoryId: targetCategory.id,
             imageUrl,
             isCombo,
             comboBadge,
-        }
+        },
     })
 
     revalidatePath('/dashboard/products')
@@ -223,21 +247,22 @@ export async function updateProduct(productId: string, formData: FormData) {
 
 export async function deleteCategory(categoryId: string) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
-    // Verificar propiedad
     const category = await prisma.category.findFirst({
         where: { id: categoryId, store: { userId: user.id } },
-        include: { store: true }
+        include: { store: { include: { plan: true } } },
     })
-    if (!category) throw new Error("No autorizado")
+    if (!category) throw new Error('No autorizado')
+    if (getSubscriptionInfo(category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
+    }
 
-    // Prisma con cascade eliminará también sus productos
     await prisma.category.delete({
-        where: {
-            id: categoryId
-        }
+        where: { id: categoryId },
     })
     revalidatePath('/dashboard/products')
     revalidateMenu(category.store.slug)
@@ -245,102 +270,109 @@ export async function deleteCategory(categoryId: string) {
 
 export async function deleteProduct(productId: string) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
-    // 1. Buscamos el producto antes de borrarlo y verificamos propiedad
     const product = await prisma.product.findFirst({
         where: {
             id: productId,
-            category: { store: { userId: user.id } }
+            category: { store: { userId: user.id } },
         },
         select: {
             imageUrl: true,
-            category: { select: { store: { select: { slug: true } } } }
-        }
-    });
+            category: { select: { store: { include: { plan: true } } } },
+        },
+    })
 
-    if (!product) throw new Error("No autorizado")
+    if (!product) throw new Error('No autorizado')
+    if (getSubscriptionInfo(product.category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
+    }
 
-    // 2. Si tenía imagen, la borramos del bucket de Supabase
-    if (product?.imageUrl) {
-        const supabase = await createClient();
-        const fileName = product.imageUrl.split('/').pop();
-
-        if (fileName) {
-            await supabase.storage.from('products').remove([fileName]);
+    if (product.imageUrl) {
+        const fileName = product.imageUrl.split('/').pop()
+        if (fileName && !fileName.includes('..')) {
+            await supabase.storage.from('products').remove([fileName])
         }
     }
 
-    // 3. Ahora sí borramos el producto de la base de datos
     await prisma.product.delete({
-        where: {
-            id: productId
-        }
-    });
+        where: { id: productId },
+    })
 
     revalidatePath('/dashboard/products')
     revalidateMenu(product.category.store.slug)
 }
 
-export async function toggleProductAvailability(productId: string, currentValue: boolean) {
+export async function toggleProductAvailability(productId: string, _currentValue: boolean) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
-    // Modificamos la búsqueda para traer el slug del local
     const product = await prisma.product.findFirst({
         where: { id: productId, category: { store: { userId: user.id } } },
         include: {
             category: {
-                include: { store: true }
-            }
-        }
+                include: { store: { include: { plan: true } } },
+            },
+        },
     })
-    if (!product) throw new Error("No autorizado")
+    if (!product) throw new Error('No autorizado')
+    if (getSubscriptionInfo(product.category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
+    }
 
     await prisma.product.update({
         where: { id: productId },
-        data: { isAvailable: !currentValue }
+        data: { isAvailable: !product.isAvailable },
     })
 
-    // 1. Actualiza el panel de admin
     revalidatePath('/dashboard/products')
-    // 2. MAGIA: Actualiza el menú público instantáneamente
     revalidateMenu(product.category.store.slug)
 }
 
 export async function updateProductsOrder(orderedIds: string[]) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
-    if (!orderedIds || orderedIds.length === 0) return
+    const parsed = orderedIdsSchema.safeParse(orderedIds)
+    if (!parsed.success) return
 
-    // Validar propiedad: asegurar que TODOS los productos pertenezcan a la tienda del usuario
+    const uniqueIds = Array.from(new Set(parsed.data))
+
     const userProducts = await prisma.product.findMany({
         where: {
-            id: { in: orderedIds },
-            category: { store: { userId: user.id } }
+            id: { in: uniqueIds },
+            category: { store: { userId: user.id } },
         },
-        select: { id: true, category: { select: { store: { select: { slug: true } } } } }
+        select: { id: true, category: { select: { store: { include: { plan: true } } } } },
     })
 
-    if (userProducts.length !== orderedIds.length) {
-        throw new Error("No autorizado: uno o más productos no pertenecen a tu local.")
+    if (userProducts.length !== uniqueIds.length) {
+        throw new Error('No autorizado: uno o más productos no pertenecen a tu local.')
     }
 
-    // Al ser Array de promesas, map es más rápido
+    if (userProducts[0]?.category?.store && getSubscriptionInfo(userProducts[0].category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
+    }
+
     await prisma.$transaction(
-        orderedIds.map((id, index) =>
+        uniqueIds.map((id, index) =>
             prisma.product.update({
                 where: { id },
-                data: { order: index }
+                data: { order: index },
             })
         )
     )
 
-    if (userProducts.length > 0 && userProducts[0]?.category?.store?.slug) {
+    if (userProducts[0]?.category?.store?.slug) {
         revalidateMenu(userProducts[0].category.store.slug)
     }
 
@@ -349,54 +381,67 @@ export async function updateProductsOrder(orderedIds: string[]) {
 
 export async function updateCategoriesOrder(orderedIds: string[]) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
-    if (!orderedIds || orderedIds.length === 0) return
+    const parsed = orderedIdsSchema.safeParse(orderedIds)
+    if (!parsed.success) return
 
-    // Validar propiedad: asegurar que TODAS las categorías pertenezcan a la tienda del usuario
+    const uniqueIds = Array.from(new Set(parsed.data))
+
     const userCategories = await prisma.category.findMany({
         where: {
-            id: { in: orderedIds },
-            store: { userId: user.id }
+            id: { in: uniqueIds },
+            store: { userId: user.id },
         },
-        select: { id: true, store: { select: { slug: true } } }
+        select: { id: true, store: { include: { plan: true } } },
     })
 
-    if (userCategories.length !== orderedIds.length) {
-        throw new Error("No autorizado: una o más categorías no pertenecen a tu local.")
+    if (userCategories.length !== uniqueIds.length) {
+        throw new Error('No autorizado: una o más categorías no pertenecen a tu local.')
+    }
+
+    if (userCategories[0]?.store && getSubscriptionInfo(userCategories[0].store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
     }
 
     await prisma.$transaction(
-        orderedIds.map((id, index) =>
+        uniqueIds.map((id, index) =>
             prisma.category.update({
                 where: { id },
-                data: { order: index }
+                data: { order: index },
             })
         )
     )
 
-    if (userCategories.length > 0 && userCategories[0]?.store?.slug) {
+    if (userCategories[0]?.store?.slug) {
         revalidateMenu(userCategories[0].store.slug)
     }
 
     revalidatePath('/dashboard/products')
 }
 
-export async function toggleCategoryAvailability(categoryId: string, currentValue: boolean) {
+export async function toggleCategoryAvailability(categoryId: string, _currentValue: boolean) {
     const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) throw new Error("No autenticado")
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
+    if (!user) throw new Error('No autenticado')
 
     const category = await prisma.category.findFirst({
         where: { id: categoryId, store: { userId: user.id } },
-        include: { store: true }
+        include: { store: { include: { plan: true } } },
     })
-    if (!category) throw new Error("No autorizado")
+    if (!category) throw new Error('No autorizado')
+    if (getSubscriptionInfo(category.store).isBlocked) {
+        throw new Error('Tu suscripción está vencida o pausada.')
+    }
 
     await prisma.category.update({
         where: { id: categoryId },
-        data: { isActive: !currentValue }
+        data: { isActive: !category.isActive },
     })
     revalidatePath('/dashboard/products')
     revalidateMenu(category.store.slug)

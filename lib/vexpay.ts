@@ -53,11 +53,21 @@ export function verifyVexpayWebhook(
   rawBody: string,
   signatureHeader: string | null,
 ): NormalizedWebhookEvent | null {
-  const secret = process.env.VEXPAY_WEBHOOK_SECRET
+  const secret = process.env.VEXPAY_WEBHOOK_SECRET?.trim()
 
-  // En desarrollo sin secret configurado, parsear sin verificar
+  // Fail-closed: en producción o sin bandera explícita de desarrollo local,
+  // jamás aceptar webhooks sin firma criptográfica verificada.
   if (!secret) {
-    console.warn('[VEXPay] ⚠️ VEXPAY_WEBHOOK_SECRET no configurado — webhook NO verificado (solo dev)')
+    const allowUnverifiedDev =
+      process.env.NODE_ENV === 'development' &&
+      process.env.VEXPAY_ALLOW_UNVERIFIED_DEV === 'true'
+
+    if (!allowUnverifiedDev) {
+      console.error('[VEXPay] ❌ VEXPAY_WEBHOOK_SECRET no configurado — webhook rechazado')
+      return null
+    }
+
+    console.warn('[VEXPay] ⚠️ Webhook sin firma permitido SOLO por VEXPAY_ALLOW_UNVERIFIED_DEV=true en dev')
     try {
       const parsed = JSON.parse(rawBody)
       const data = parsed.data || {}

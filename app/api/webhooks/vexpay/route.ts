@@ -3,11 +3,17 @@
 // VEXPay envía POST aquí cuando un pago se completa, falla o revierte
 import { prisma } from '@/lib/prisma'
 import { verifyVexpayWebhook, VEXPAY_ENABLED } from '@/lib/vexpay'
+import { checkRateLimit } from '@/lib/rate-limit'
 import { revalidatePath } from 'next/cache'
 
 export async function POST(request: Request) {
   if (!VEXPAY_ENABLED) {
     return new Response('VEXPay desactivado temporalmente', { status: 503 })
+  }
+
+  const rl = checkRateLimit('vexpay-webhook:global', { limit: 120, windowMs: 60 * 1000 })
+  if (!rl.allowed) {
+    return new Response('Too many requests', { status: 429 })
   }
 
   try {
@@ -107,7 +113,26 @@ export async function POST(request: Request) {
           data: { status: 'REJECTED' },
         })
 
-        console.warn(`[VEXPay Webhook] ⚠️ Pago ${payment.id} revertido`)
+        // Revocar la suscripción si el período activo del local corresponde a este pago revertido
+        const storeEnd = payment.store.currentPeriodEnd
+          ? new Date(payment.store.currentPeriodEnd).getTime()
+          : 0
+        const paymentEnd = new Date(payment.periodEndsAt).getTime()
+        if (storeEnd <= paymentEnd) {
+          await prisma.store.update({
+            where: { id: payment.storeId },
+            data: {
+              subscriptionStatus: 'EXPIRED',
+              currentPeriodEnd: new Date(),
+              gracePeriodEndsAt: new Date(),
+              subscriptionUpdatedAt: new Date(),
+            },
+          })
+          revalidatePath('/dashboard')
+          revalidatePath('/dashboard/settings')
+        }
+
+        console.warn(`[VEXPay Webhook] ⚠️ Pago ${payment.id} revertido y suscripción revocada`)
         break
       }
     }

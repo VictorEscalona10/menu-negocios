@@ -26,10 +26,11 @@ export function RegisterForm({
     const [step, setStep] = useState<"register" | "verify">("register")
     const [plan] = useState<string>(initialPlan.toUpperCase() === 'PRO' ? 'PRO' : 'BASIC')
 
-    // Guardar plan seleccionado en cookie para el onboarding
+    // Guardar plan seleccionado en cookie para el onboarding (con SameSite=Lax y Secure en HTTPS)
     useEffect(() => {
         const cleanPlan = initialPlan.toUpperCase() === 'PRO' ? 'PRO' : 'BASIC'
-        document.cookie = `komy_selected_plan=${cleanPlan}; path=/; max-age=86400`
+        const secureAttr = window.location.protocol === 'https:' ? '; Secure' : ''
+        document.cookie = `komy_selected_plan=${cleanPlan}; path=/; max-age=86400; SameSite=Lax${secureAttr}`
     }, [initialPlan])
     
     // Campos del formulario
@@ -85,8 +86,8 @@ export function RegisterForm({
             return
         }
 
-        if (password.length < 6) {
-            setErrorMsg("La contraseña debe tener al menos 6 caracteres.")
+        if (password.length < 8) {
+            setErrorMsg("La contraseña debe tener al menos 8 caracteres.")
             return
         }
 
@@ -257,7 +258,7 @@ export function RegisterForm({
                             <label className="text-sm font-bold text-zinc-800" htmlFor="register-password">
                                 Contraseña
                             </label>
-                            <span className="text-[11px] font-semibold text-zinc-400">Mín. 6 caracteres</span>
+                            <span className="text-[11px] font-semibold text-zinc-400">Mín. 8 caracteres</span>
                         </div>
                         <div className="relative">
                             <input
@@ -268,7 +269,7 @@ export function RegisterForm({
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 placeholder="••••••••"
-                                minLength={6}
+                                minLength={8}
                                 required
                             />
                             <div className="absolute inset-y-0 left-4 flex items-center pointer-events-none">
@@ -299,7 +300,7 @@ export function RegisterForm({
                                 value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
                                 placeholder="••••••••"
-                                minLength={6}
+                                minLength={8}
                                 required
                             />
                             <div className="absolute inset-y-0 left-4 flex items-center pointer-events-none">

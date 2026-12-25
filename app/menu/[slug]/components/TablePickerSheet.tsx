@@ -59,7 +59,7 @@ export default function TablePickerSheet({
 
         const channel = supabase
             .channel(`tables-${storeId}`)
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'Table' }, () => {
+            .on('broadcast', { event: 'table-change' }, () => {
                 if (!cancelled) refresh()
             })
             .subscribe()

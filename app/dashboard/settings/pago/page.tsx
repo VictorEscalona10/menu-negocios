@@ -1,13 +1,12 @@
 // app/dashboard/settings/pago/page.tsx
 export const dynamic = 'force-dynamic';
 
-// Página de retorno después de un pago exitoso en VEXPay
-// En desarrollo (sin webhook), esta página activa la suscripción directamente
+// Página de retorno después de un pago en VEXPay (solo lectura; nunca muta estado en GET)
 import { redirect } from 'next/navigation'
 import { createClient } from '@/utils/supabase/server'
 import { prisma } from '@/lib/prisma'
 import { VEXPAY_ENABLED } from '@/lib/vexpay'
-import { Check, ArrowLeft } from 'lucide-react'
+import { Check, Clock, ArrowLeft } from 'lucide-react'
 import Link from 'next/link'
 
 interface Props {
@@ -50,44 +49,42 @@ export default async function PagoPage({ searchParams }: Props) {
     redirect('/dashboard')
   }
 
-  // En desarrollo (o si el webhook aún no terminó de impactar la BD antes del redirect):
-  // Si el pago está PENDING y VEXPay redirigió al successUrl, activamos la suscripción.
-  if (payment.status === 'PENDING') {
-    const gracePeriodEndsAt = new Date(payment.periodEndsAt.getTime() + 5 * 24 * 60 * 60 * 1000)
-
-    await prisma.subscriptionPayment.update({
-      where: { id: payment.id },
-      data: { status: 'APPROVED' },
-    })
-
-    await prisma.store.update({
-      where: { id: payment.storeId },
-      data: {
-        planId: payment.planId,
-        subscriptionStatus: 'ACTIVE',
-        currentPeriodEnd: payment.periodEndsAt,
-        gracePeriodEndsAt,
-        isActive: true,
-        subscriptionUpdatedAt: new Date(),
-      },
-    })
-  }
+  // NUNCA activar la suscripción desde una petición GET de retorno.
+  // La activación ocurre exclusivamente mediante el webhook HMAC verificado de VEXPay.
+  const isApproved = payment.status === 'APPROVED'
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-zinc-50 px-4">
       <div className="bg-white rounded-2xl border border-zinc-200 shadow-sm p-8 max-w-md w-full text-center space-y-5">
-        {/* Ícono de éxito */}
-        <div className="w-16 h-16 rounded-full bg-emerald-100 flex items-center justify-center mx-auto">
-          <Check className="w-8 h-8 text-emerald-600 stroke-[2.5]" />
+        {/* Ícono de estado */}
+        <div
+          className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto ${
+            isApproved ? 'bg-emerald-100' : 'bg-amber-100'
+          }`}
+        >
+          {isApproved ? (
+            <Check className="w-8 h-8 text-emerald-600 stroke-[2.5]" />
+          ) : (
+            <Clock className="w-8 h-8 text-amber-600 stroke-[2.5]" />
+          )}
         </div>
 
         <div className="space-y-2">
           <h1 className="text-xl font-extrabold text-zinc-950">
-            ¡Pago confirmado!
+            {isApproved ? '¡Pago confirmado!' : 'Pago en verificación'}
           </h1>
           <p className="text-sm text-zinc-500">
-            Tu suscripción al <span className="font-bold text-zinc-700">{payment.plan.name}</span> ha sido
-            activada por 30 días.
+            {isApproved ? (
+              <>
+                Tu suscripción al <span className="font-bold text-zinc-700">{payment.plan.name}</span> ha sido
+                activada por 30 días.
+              </>
+            ) : (
+              <>
+                Recibimos tu solicitud para <span className="font-bold text-zinc-700">{payment.plan.name}</span>.
+                Tu plan se activará automáticamente en cuanto VEXPay confirme la transacción.
+              </>
+            )}
           </p>
         </div>
 

@@ -1,84 +1,50 @@
 // src/actions/subscription.ts
 'use server'
 
+import crypto from 'crypto'
 import { prisma } from '@/lib/prisma'
-import { createClient } from '@/utils/supabase/server'
-import { revalidatePath } from 'next/cache'
-import { revalidateMenu } from '@/lib/menu'
 import { PlanType } from '@/lib/subscription'
+import {
+    requireStoreAccess,
+    getPlanByCode,
+    revalidateAllSubscriptionRoutes,
+} from '@/lib/subscription-server'
 import { getVexpayClient, VEXPAY_ENABLED } from '@/lib/vexpay'
+import { resolveSafeOriginFromHeaders } from '@/lib/security'
+import { checkRateLimit } from '@/lib/rate-limit'
 import { headers } from 'next/headers'
 
-/**
- * Valida que el usuario autenticado sea el dueño legítimo del Store
- */
-export async function verifyStoreOwnership(storeId: string) {
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-
-    if (!user) {
-        throw new Error('No autorizado. Debes iniciar sesión.')
-    }
-
-    const store = await prisma.store.findUnique({
-        where: { id: storeId },
-        include: {
-            plan: true,
-        },
-    })
-
-    if (!store || store.userId !== user.id) {
-        throw new Error('No tienes permisos sobre este negocio.')
-    }
-
-    return { user, store }
+function assertValidPlanCode(code: unknown): PlanType {
+    if (code === 'BASIC' || code === 'PRO') return code
+    throw new Error('Código de plan no válido.')
 }
 
 /**
- * Resuelve el registro de la tabla Plan por su código ('BASIC' | 'PRO')
- */
-export async function getPlanByCode(code: PlanType) {
-    const plan = await prisma.plan.findUnique({
-        where: { code },
-    })
-
-    if (!plan) {
-        // Fallback de seguridad si aún no se había ejecutado el seed
-        return await prisma.plan.create({
-            data: {
-                code,
-                name: code === 'PRO' ? 'Plan Pro' : 'Plan Básico',
-                price: code === 'PRO' ? 20.0 : 15.0,
-                durationDays: 30,
-                trialDays: 15,
-                currency: 'USD',
-                isActive: true,
-            },
-        })
-    }
-
-    return plan
-}
-
-/**
- * Revalida todas las rutas afectadas por cambios en suscripción
- */
-export async function revalidateAllSubscriptionRoutes(slug: string) {
-    revalidatePath('/dashboard')
-    revalidatePath('/dashboard/settings')
-    revalidatePath('/dashboard/customization')
-    revalidatePath('/dashboard/mesas')
-    revalidatePath('/dashboard/pedidos')
-    revalidateMenu(slug)
-}
-
-/**
- * Activa o inicializa la prueba gratuita de 15 días con el plan seleccionado
+ * Inicializa la prueba gratuita de 15 días SOLO una única vez por negocio (si nunca usó trial y está activo).
  */
 export async function activateFreeTrial(storeId: string, planCode: PlanType) {
-    const { store } = await verifyStoreOwnership(storeId)
-    const planRecord = await getPlanByCode(planCode)
+    const validPlan = assertValidPlanCode(planCode)
+    const { store } = await requireStoreAccess(storeId, { allowBlocked: true })
 
+    if (store.isActive === false) {
+        return { success: false, error: 'Tu negocio se encuentra pausado. Contacta a soporte.' }
+    }
+
+    if (store.hasUsedTrial) {
+        return {
+            success: false,
+            error: 'Este negocio ya utilizó su período de prueba gratuita.',
+        }
+    }
+
+    if (store.subscriptionStatus !== 'TRIAL') {
+        return {
+            success: false,
+            error: 'No es posible activar un período de prueba sobre una suscripción existente.',
+        }
+    }
+
+    const planRecord = await getPlanByCode(validPlan)
     const trialDays = planRecord.trialDays || 15
     const trialEndsAt = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000)
 
@@ -91,21 +57,31 @@ export async function activateFreeTrial(storeId: string, planCode: PlanType) {
             currentPeriodEnd: null,
             gracePeriodEndsAt: null,
             hasUsedTrial: true,
-            isActive: true,
             subscriptionUpdatedAt: new Date(),
         },
     })
 
-    await revalidateAllSubscriptionRoutes(store.slug)
+    revalidateAllSubscriptionRoutes(store.slug)
     return { success: true }
 }
 
 /**
- * Cambia el plan configurado del negocio
+ * Cambia el plan configurado del negocio.
+ * - Durante el período de prueba vigente (`isTrial`) se permite alternar libremente entre BASIC y PRO.
+ * - Fuera del trial, solo se permite bajar a BASIC; subir a PRO requiere pago confirmado.
  */
 export async function changePlanAction(storeId: string, newPlanCode: PlanType) {
-    const { store } = await verifyStoreOwnership(storeId)
-    const planRecord = await getPlanByCode(newPlanCode)
+    const validPlan = assertValidPlanCode(newPlanCode)
+    const { store, subscription } = await requireStoreAccess(storeId)
+
+    if (validPlan === 'PRO' && subscription.plan !== 'PRO' && !subscription.isTrial) {
+        return {
+            success: false,
+            error: 'Para subir al Plan Pro debes completar el pago de la suscripción.',
+        }
+    }
+
+    const planRecord = await getPlanByCode(validPlan)
 
     await prisma.store.update({
         where: { id: store.id },
@@ -115,7 +91,7 @@ export async function changePlanAction(storeId: string, newPlanCode: PlanType) {
         },
     })
 
-    await revalidateAllSubscriptionRoutes(store.slug)
+    revalidateAllSubscriptionRoutes(store.slug)
     return { success: true, message: `Plan cambiado a ${planRecord.name}` }
 }
 
@@ -136,22 +112,47 @@ export async function createVexpayCheckout(storeId: string, planCode: PlanType) 
         }
     }
 
-    const { store } = await verifyStoreOwnership(storeId)
-    const planRecord = await getPlanByCode(planCode)
+    const validPlan = assertValidPlanCode(planCode)
+    const { store } = await requireStoreAccess(storeId, { allowBlocked: true })
 
-    // Determinar la URL base
+    if (store.isActive === false) {
+        return {
+            success: false,
+            checkoutUrl: null,
+            error: 'Tu negocio se encuentra pausado manualmente. Contacta a soporte.',
+        }
+    }
+
+    const rl = checkRateLimit(`vexpay-checkout:${store.id}`, {
+        limit: 5,
+        windowMs: 10 * 60 * 1000,
+    })
+    if (!rl.allowed) {
+        return {
+            success: false,
+            checkoutUrl: null,
+            error: `Demasiados intentos de pago. Espera ${rl.retryAfterSec} segundos.`,
+        }
+    }
+
+    const planRecord = await getPlanByCode(validPlan)
+    if (!planRecord.isActive) {
+        return {
+            success: false,
+            checkoutUrl: null,
+            error: 'El plan seleccionado no está disponible.',
+        }
+    }
+
     const headersList = await headers()
-    const host = headersList.get('host') || 'localhost:3000'
-    const protocol = headersList.get('x-forwarded-proto') || 'http'
-    const envUrl = process.env.NEXT_PUBLIC_URL?.trim()
-    const baseUrl = envUrl ? envUrl : `${protocol}://${host}`
+    const baseUrl = resolveSafeOriginFromHeaders(headersList)
 
-    // Referencia única para rastrear este pago
-    const reference = `sub_${store.id}_${planCode}_${Date.now()}`
+    // Referencia impredecible con entropía criptográfica
+    const nonce = crypto.randomBytes(8).toString('hex')
+    const reference = `sub_${store.id}_${validPlan}_${nonce}`
 
     const vexpay = getVexpayClient()
 
-    // Obtener cotización oficial BCV en Bs para enriquecer el registro
     let amountBs: number | null = null
     let bcvRate: number | null = null
     try {
@@ -164,21 +165,20 @@ export async function createVexpayCheckout(storeId: string, planCode: PlanType) 
         console.warn('[VEXPay] No se pudo pre-calcular la tasa BCV:', err)
     }
 
-    // Crear sesión en VEXPay (permite Pago Móvil / C2P en Bolívares al cambio oficial)
     const session = await vexpay.checkout.sessions.create({
         amountUsd: planRecord.price,
         description: `Suscripción ${planRecord.name} — ${store.name}`,
         reference,
-        successUrl: `${baseUrl}/dashboard/settings/pago?status=success&ref=${reference}`,
+        successUrl: `${baseUrl}/dashboard/settings/pago?status=success&ref=${encodeURIComponent(reference)}`,
         cancelUrl: `${baseUrl}/dashboard?payment=cancelled`,
         allowedOrigins: [baseUrl],
     })
 
-    // Calcular período: si ya tenía días activos futuros, sumamos los 30 días al período restante
     const now = new Date()
-    const startsAt = store.currentPeriodEnd && new Date(store.currentPeriodEnd) > now
-        ? new Date(store.currentPeriodEnd)
-        : now
+    const startsAt =
+        store.currentPeriodEnd && new Date(store.currentPeriodEnd) > now
+            ? new Date(store.currentPeriodEnd)
+            : now
     const periodEndsAt = new Date(startsAt.getTime() + planRecord.durationDays * 24 * 60 * 60 * 1000)
 
     await prisma.subscriptionPayment.create({

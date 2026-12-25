@@ -9,16 +9,16 @@ export async function GET(request: Request) {
     const type = searchParams.get('type')
     const rawNext = searchParams.get('next') ?? '/dashboard'
     // Evitar Open Redirect: asegurar que sea una ruta relativa válida que empiece con un solo '/'
-    const safeNext = (rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.includes('\\'))
-        ? rawNext
-        : '/dashboard'
+    const safeNext =
+        rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.includes('\\')
+            ? rawNext
+            : '/dashboard'
 
     const supabase = await createClient()
-    const isRecoveryFlow = type === 'recovery' || safeNext.startsWith('/forgot-password')
 
-    const buildRedirect = (targetPath: string) => {
+    const buildRedirect = (targetPath: string, setRecoveryCookie: boolean) => {
         const response = NextResponse.redirect(new URL(targetPath, origin))
-        if (isRecoveryFlow) {
+        if (setRecoveryCookie) {
             response.cookies.set('komy_recovery_pending', '1', {
                 httpOnly: true,
                 sameSite: 'lax',
@@ -32,24 +32,33 @@ export async function GET(request: Request) {
 
     // 1. Manejar flujo PKCE con code (enlace de confirmación o recuperación)
     if (code) {
-        const { error } = await supabase.auth.exchangeCodeForSession(code)
+        const { data, error } = await supabase.auth.exchangeCodeForSession(code)
         if (!error) {
-            return buildRedirect(safeNext)
+            // Solo activar la cookie de recuperación si realmente hubo una solicitud de recovery reciente
+            const recoverySentAt = data.user?.recovery_sent_at
+                ? new Date(data.user.recovery_sent_at).getTime()
+                : 0
+            const isRecentRecovery =
+                recoverySentAt > 0 && Date.now() - recoverySentAt < 60 * 60 * 1000
+            const isRecovery =
+                type === 'recovery' ||
+                (safeNext === '/forgot-password?step=reset' && isRecentRecovery)
+            return buildRedirect(isRecovery ? '/forgot-password?step=reset' : safeNext, isRecovery)
         }
     }
 
     // 2. Manejar flujo con token_hash y type
     if (token_hash && type) {
         const { error } = await supabase.auth.verifyOtp({
-            type: type as any,
+            type: type as 'signup' | 'recovery' | 'invite' | 'magiclink' | 'email_change' | 'email',
             token_hash,
         })
         if (!error) {
-            const target = type === 'recovery' ? '/forgot-password?step=reset' : safeNext
-            return buildRedirect(target)
+            const isRecovery = type === 'recovery'
+            return buildRedirect(isRecovery ? '/forgot-password?step=reset' : safeNext, isRecovery)
         }
     }
 
-    // En caso de enlace inválido o expirado
-    return NextResponse.redirect(`${origin}/login?message=El enlace de verificación no es válido o ha expirado.`)
+    // En caso de enlace inválido o expirado (código fijo para evitar content spoofing en /login)
+    return NextResponse.redirect(`${origin}/login?error=invalid_link`)
 }

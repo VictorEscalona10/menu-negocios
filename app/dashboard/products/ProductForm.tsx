@@ -218,6 +218,8 @@ export function ProductForm({
                         <input
                             type="number"
                             step="0.01"
+                            min="0"
+                            max="100000"
                             name="price"
                             defaultValue={initialData?.price}
                             placeholder="5.50"

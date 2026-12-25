@@ -9,12 +9,7 @@ export const metadata: Metadata = {
     description: "Restablece el acceso a tu cuenta de Komy mediante código de verificación.",
 }
 
-export default async function ForgotPasswordPage({
-    searchParams,
-}: {
-    searchParams: Promise<{ email?: string; step?: string }>
-}) {
-    const params = await searchParams
+export default async function ForgotPasswordPage() {
     const supabase = await createClient()
     const {
         data: { user },
@@ -23,14 +18,14 @@ export default async function ForgotPasswordPage({
     const cookieStore = await cookies()
     const hasPendingRecovery = cookieStore.get("komy_recovery_pending")?.value === "1"
 
-    // Solo saltar directo al paso de nueva contraseña si existe una sesión verificada
-    // (por OTP o por enlace de recuperación desde /auth/callback).
-    const startAtReset = Boolean(user && (params?.step === "reset" || hasPendingRecovery))
+    // Solo entrar directo al paso de nueva contraseña si existe una sesión verificada
+    // Y la cookie httpOnly `komy_recovery_pending` emitida tras validar el OTP o enlace de recuperación.
+    const startAtReset = Boolean(user && hasPendingRecovery)
 
     return (
         <div className="flex-1 flex flex-col w-full px-4 sm:px-8 sm:max-w-md justify-center gap-2 mx-auto min-h-screen py-8">
             <ForgotPasswordForm
-                initialEmail={startAtReset ? user?.email || params?.email || "" : params?.email || ""}
+                initialEmail={startAtReset ? user?.email || "" : ""}
                 initialStep={startAtReset ? "reset" : "email"}
             />
         </div>

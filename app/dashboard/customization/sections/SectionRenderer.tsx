@@ -12,6 +12,7 @@ import {
     Shapes,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { sanitizeHttpUrl } from '@/lib/security'
 import type {
     AdvancedCustomization,
     CarouselSectionConfig,
@@ -249,30 +250,33 @@ function CarouselView({
                                     </span>
                                 )}
                                 {item.ctaText &&
-                                    (interactive && item.ctaUrl ? (
-                                        <a
-                                            href={item.ctaUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="max-w-full truncate rounded-full px-2.5 py-0.5 text-[10px] font-black"
-                                            style={{
-                                                backgroundColor: g.accentColor,
-                                                color: g.buttonTextColor,
-                                            }}
-                                        >
-                                            {item.ctaText}
-                                        </a>
-                                    ) : (
-                                        <span
-                                            className="max-w-full truncate rounded-full px-2.5 py-0.5 text-[10px] font-black"
-                                            style={{
-                                                backgroundColor: g.accentColor,
-                                                color: g.buttonTextColor,
-                                            }}
-                                        >
-                                            {item.ctaText}
-                                        </span>
-                                    ))}
+                                    (() => {
+                                        const safeHref = interactive ? sanitizeHttpUrl(item.ctaUrl) : null
+                                        return safeHref ? (
+                                            <a
+                                                href={safeHref}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="max-w-full truncate rounded-full px-2.5 py-0.5 text-[10px] font-black"
+                                                style={{
+                                                    backgroundColor: g.accentColor,
+                                                    color: g.buttonTextColor,
+                                                }}
+                                            >
+                                                {item.ctaText}
+                                            </a>
+                                        ) : (
+                                            <span
+                                                className="max-w-full truncate rounded-full px-2.5 py-0.5 text-[10px] font-black"
+                                                style={{
+                                                    backgroundColor: g.accentColor,
+                                                    color: g.buttonTextColor,
+                                                }}
+                                            >
+                                                {item.ctaText}
+                                            </span>
+                                        )
+                                    })()}
                             </div>
                         )}
                     </div>
@@ -915,30 +919,33 @@ export function SectionRenderer({
                                     </span>
                                 )}
                                 {c.ctaText &&
-                                    (interactive && c.ctaUrl ? (
-                                        <a
-                                            href={c.ctaUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="mt-1.5 max-w-[calc(100%-2rem)] truncate rounded-full px-4 py-1.5 text-xs font-black"
-                                            style={{
-                                                backgroundColor: g.accentColor,
-                                                color: g.buttonTextColor,
-                                            }}
-                                        >
-                                            {c.ctaText}
-                                        </a>
-                                    ) : (
-                                        <span
-                                            className="mt-1.5 max-w-[calc(100%-2rem)] truncate rounded-full px-4 py-1.5 text-xs font-black"
-                                            style={{
-                                                backgroundColor: g.accentColor,
-                                                color: g.buttonTextColor,
-                                            }}
-                                        >
-                                            {c.ctaText}
-                                        </span>
-                                    ))}
+                                    (() => {
+                                        const safeHref = interactive ? sanitizeHttpUrl(c.ctaUrl) : null
+                                        return safeHref ? (
+                                            <a
+                                                href={safeHref}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="mt-1.5 max-w-[calc(100%-2rem)] truncate rounded-full px-4 py-1.5 text-xs font-black"
+                                                style={{
+                                                    backgroundColor: g.accentColor,
+                                                    color: g.buttonTextColor,
+                                                }}
+                                            >
+                                                {c.ctaText}
+                                            </a>
+                                        ) : (
+                                            <span
+                                                className="mt-1.5 max-w-[calc(100%-2rem)] truncate rounded-full px-4 py-1.5 text-xs font-black"
+                                                style={{
+                                                    backgroundColor: g.accentColor,
+                                                    color: g.buttonTextColor,
+                                                }}
+                                            >
+                                                {c.ctaText}
+                                            </span>
+                                        )
+                                    })()}
                             </div>
                         )}
                     </div>

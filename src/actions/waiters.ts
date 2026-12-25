@@ -5,7 +5,6 @@
 import { prisma } from '@/lib/prisma'
 import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
-import { headers } from 'next/headers'
 import { randomBytes, createHash } from 'crypto'
 import {
     clearWaiterSessionCookie,
@@ -16,57 +15,56 @@ import {
     setWaiterSessionCookie,
     WAITER_SESSION_TTL_SECONDS,
 } from '@/lib/waiterAuth'
-
-// Rate limiting para mitigar ataques de fuerza bruta y DoS sobre scrypt
-const loginAttempts = new Map<string, { count: number; resetAt: number }>()
-
-function checkWaiterRateLimit(key: string, maxAttempts = 5, windowMs = 60_000): { allowed: boolean; remainingSec: number } {
-    const now = Date.now()
-    const record = loginAttempts.get(key)
-
-    if (!record || now > record.resetAt) {
-        loginAttempts.set(key, { count: 1, resetAt: now + windowMs })
-        return { allowed: true, remainingSec: 0 }
-    }
-
-    if (record.count >= maxAttempts) {
-        const remainingSec = Math.ceil((record.resetAt - now) / 1000)
-        return { allowed: false, remainingSec }
-    }
-
-    record.count++
-    return { allowed: true, remainingSec: 0 }
-}
-
-function clearWaiterRateLimit(key: string) {
-    loginAttempts.delete(key)
-}
+import { getSubscriptionInfo } from '@/lib/subscription'
+import { requireStoreAccess } from '@/lib/subscription-server'
+import { checkRateLimit, clearRateLimit } from '@/lib/rate-limit'
 
 export type ActionResult<T = object> =
     | { success: false; error?: string }
     | ({ success: true; error?: string } & T)
 
-// ==============================================================================
-// SEGURIDAD: sesión de admin (Supabase) + propiedad del local
-// ==============================================================================
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_TABLES_PER_STORE = 200
 
-async function requireStoreOwner(storeId: string) {
+const SAFE_ERROR_PREFIXES = [
+    'No autorizado',
+    'No tienes permisos',
+    'Tu suscripción',
+    'Esta funcionalidad',
+    'Sesión expirada',
+    'Acceso denegado',
+]
+
+function safeErrMsg(e: unknown, fallback: string): string {
+    if (e instanceof Error && SAFE_ERROR_PREFIXES.some((p) => e.message.startsWith(p))) {
+        return e.message
+    }
+    return fallback
+}
+
+async function requireAuthenticatedUser() {
     const supabase = await createClient()
     const {
         data: { user },
     } = await supabase.auth.getUser()
     if (!user) throw new Error('Sesión expirada')
-
-    const store = await prisma.store.findFirst({
-        where: { id: storeId, userId: user.id },
-    })
-    if (!store) throw new Error('Acceso denegado')
-
-    return { user, store }
+    return user
 }
 
-function errMsg(e: unknown, fallback: string): string {
-    return e instanceof Error && e.message ? e.message : fallback
+async function requireProWaiterStore(storeId: string) {
+    return requireStoreAccess(storeId, { requireProFeature: 'mesas' })
+}
+
+async function requireActiveProStoreById(storeId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const store = await prisma.store.findUnique({
+        where: { id: storeId },
+        include: { plan: true },
+    })
+    if (!store) return { ok: false, error: 'Negocio no encontrado' }
+    if (!getSubscriptionInfo(store).canAccessWaiters) {
+        return { ok: false, error: 'El panel de meseros no está disponible para este negocio.' }
+    }
+    return { ok: true }
 }
 
 function revalidateMesas() {
@@ -74,7 +72,7 @@ function revalidateMesas() {
 }
 
 // ==============================================================================
-// MESEROS (acciones de ADMIN)
+// MESEROS (acciones de ADMIN — requieren Plan Pro activo)
 // ==============================================================================
 
 export async function createWaiter(
@@ -82,12 +80,11 @@ export async function createWaiter(
     name: string
 ): Promise<ActionResult<{ waiter?: { id: string; name: string }; accessCode?: string }>> {
     try {
-        await requireStoreOwner(storeId)
+        await requireProWaiterStore(storeId)
         const cleanName = (name || '').trim()
         if (cleanName.length < 2) return { success: false, error: 'El nombre debe tener al menos 2 caracteres' }
         if (cleanName.length > 40) return { success: false, error: 'El nombre no puede superar los 40 caracteres' }
 
-        // Clave aleatoria + hash scrypt (el claro solo se devuelve UNA vez)
         let code = ''
         let hash = ''
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -107,7 +104,7 @@ export async function createWaiter(
         revalidateMesas()
         return { success: true, waiter, accessCode: code }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo crear el mesero') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo crear el mesero') }
     }
 }
 
@@ -115,9 +112,18 @@ export async function regenerateWaiterCode(
     waiterId: string
 ): Promise<ActionResult<{ accessCode?: string }>> {
     try {
-        const waiter = await prisma.waiter.findUnique({ where: { id: waiterId } })
-        if (!waiter) return { success: false, error: 'Mesero no encontrado' }
-        await requireStoreOwner(waiter.storeId)
+        // Autenticar primero (sin oráculo de existencia para no autenticados)
+        const user = await requireAuthenticatedUser()
+        if (!UUID_RE.test(waiterId || '')) return { success: false, error: 'Mesero no encontrado' }
+
+        const waiter = await prisma.waiter.findFirst({
+            where: { id: waiterId, store: { userId: user.id } },
+            include: { store: { include: { plan: true } } },
+        })
+        if (!waiter) return { success: false, error: 'Mesero no encontrado o sin permisos' }
+        if (!getSubscriptionInfo(waiter.store).canAccessMesas) {
+            return { success: false, error: 'Esta funcionalidad requiere el Plan Pro activo.' }
+        }
 
         let code = ''
         let hash = ''
@@ -132,7 +138,6 @@ export async function regenerateWaiterCode(
         }
         if (!code) return { success: false, error: 'No se pudo generar una clave única, inténtalo de nuevo' }
 
-        // Nueva clave ⇒ invalida todas las sesiones abiertas del mesero
         await prisma.$transaction([
             prisma.waiter.update({ where: { id: waiterId }, data: { accessCodeHash: hash } }),
             prisma.waiterSession.deleteMany({ where: { waiterId } }),
@@ -141,51 +146,66 @@ export async function regenerateWaiterCode(
         revalidateMesas()
         return { success: true, accessCode: code }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo regenerar la clave') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo regenerar la clave') }
     }
 }
 
 export async function setWaiterActive(waiterId: string, active: boolean): Promise<ActionResult> {
     try {
-        const waiter = await prisma.waiter.findUnique({ where: { id: waiterId } })
-        if (!waiter) return { success: false, error: 'Mesero no encontrado' }
-        await requireStoreOwner(waiter.storeId)
+        const user = await requireAuthenticatedUser()
+        if (!UUID_RE.test(waiterId || '')) return { success: false, error: 'Mesero no encontrado' }
 
+        const waiter = await prisma.waiter.findFirst({
+            where: { id: waiterId, store: { userId: user.id } },
+            include: { store: { include: { plan: true } } },
+        })
+        if (!waiter) return { success: false, error: 'Mesero no encontrado o sin permisos' }
+        if (!getSubscriptionInfo(waiter.store).canAccessMesas) {
+            return { success: false, error: 'Esta funcionalidad requiere el Plan Pro activo.' }
+        }
+
+        const isActive = Boolean(active)
         await prisma.$transaction([
-            prisma.waiter.update({ where: { id: waiterId }, data: { isActive: active } }),
-            // Desactivar cierra las sesiones abiertas (si vuelve, debe reloguear)
-            ...(active ? [] : [prisma.waiterSession.deleteMany({ where: { waiterId } })]),
+            prisma.waiter.update({ where: { id: waiterId }, data: { isActive } }),
+            ...(isActive ? [] : [prisma.waiterSession.deleteMany({ where: { waiterId } })]),
         ])
 
         revalidateMesas()
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo actualizar el mesero') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo actualizar el mesero') }
     }
 }
 
 export async function deleteWaiter(waiterId: string): Promise<ActionResult> {
     try {
-        const waiter = await prisma.waiter.findUnique({ where: { id: waiterId } })
-        if (!waiter) return { success: false, error: 'Mesero no encontrado' }
-        await requireStoreOwner(waiter.storeId)
+        const user = await requireAuthenticatedUser()
+        if (!UUID_RE.test(waiterId || '')) return { success: false, error: 'Mesero no encontrado' }
 
-        // Las mesas asignadas quedan libres (onDelete: SetNull en la FK)
+        const waiter = await prisma.waiter.findFirst({
+            where: { id: waiterId, store: { userId: user.id } },
+            include: { store: { include: { plan: true } } },
+        })
+        if (!waiter) return { success: false, error: 'Mesero no encontrado o sin permisos' }
+        if (!getSubscriptionInfo(waiter.store).canAccessMesas) {
+            return { success: false, error: 'Esta funcionalidad requiere el Plan Pro activo.' }
+        }
+
         await prisma.waiter.delete({ where: { id: waiterId } })
 
         revalidateMesas()
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo eliminar el mesero') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo eliminar el mesero') }
     }
 }
 
 // ==============================================================================
-// MESAS (acciones de ADMIN)
+// MESAS (acciones de ADMIN — requieren Plan Pro activo)
 // ==============================================================================
 
 function newQrToken(): string {
-    return randomBytes(16).toString('hex') // 32 hex chars, opaco e impredecible
+    return randomBytes(16).toString('hex')
 }
 
 export async function createTable(
@@ -193,10 +213,15 @@ export async function createTable(
     number: string
 ): Promise<ActionResult<{ table?: { id: string; number: string } }>> {
     try {
-        await requireStoreOwner(storeId)
+        await requireProWaiterStore(storeId)
         const clean = (number || '').trim()
         if (!clean) return { success: false, error: 'Ingresa el número o nombre de la mesa' }
         if (clean.length > 30) return { success: false, error: 'El número no puede superar los 30 caracteres' }
+
+        const totalTables = await prisma.table.count({ where: { storeId } })
+        if (totalTables >= MAX_TABLES_PER_STORE) {
+            return { success: false, error: `Has alcanzado el límite de ${MAX_TABLES_PER_STORE} mesas.` }
+        }
 
         const dup = await prisma.table.findFirst({ where: { storeId, number: clean } })
         if (dup) return { success: false, error: `La mesa "${clean}" ya existe` }
@@ -209,7 +234,7 @@ export async function createTable(
         revalidateMesas()
         return { success: true, table }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo crear la mesa') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo crear la mesa') }
     }
 }
 
@@ -219,14 +244,31 @@ export async function createTablesBulk(
     to: number
 ): Promise<ActionResult<{ created: number; skipped: number }>> {
     try {
-        await requireStoreOwner(storeId)
-        if (!Number.isFinite(from) || !Number.isFinite(to) || from < 1 || to < from) {
-            return { success: false, error: 'Rango inválido (ej: de 1 a 20)' }
+        await requireProWaiterStore(storeId)
+        if (
+            !Number.isInteger(from) ||
+            !Number.isInteger(to) ||
+            from < 1 ||
+            to < from ||
+            to > 9999
+        ) {
+            return { success: false, error: 'Rango inválido (solo números enteros positivos, ej: 1 a 20)' }
         }
         if (to - from + 1 > 100) return { success: false, error: 'Máximo 100 mesas por lote' }
 
+        const currentCount = await prisma.table.count({ where: { storeId } })
+        if (currentCount + (to - from + 1) > MAX_TABLES_PER_STORE) {
+            return {
+                success: false,
+                error: `El total superaría el límite de ${MAX_TABLES_PER_STORE} mesas por negocio.`,
+            }
+        }
+
         const existing = await prisma.table.findMany({
-            where: { storeId, number: { in: Array.from({ length: to - from + 1 }, (_, i) => String(from + i)) } },
+            where: {
+                storeId,
+                number: { in: Array.from({ length: to - from + 1 }, (_, i) => String(from + i)) },
+            },
             select: { number: true },
         })
         const existingSet = new Set(existing.map((t) => t.number))
@@ -248,47 +290,71 @@ export async function createTablesBulk(
         revalidateMesas()
         return { success: true, created, skipped }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudieron crear las mesas') }
+        return { success: false, error: safeErrMsg(e, 'No se pudieron crear las mesas') }
     }
 }
 
 export async function deleteTable(tableId: string): Promise<ActionResult> {
     try {
-        const table = await prisma.table.findUnique({ where: { id: tableId } })
-        if (!table) return { success: false, error: 'Mesa no encontrada' }
-        await requireStoreOwner(table.storeId)
+        const user = await requireAuthenticatedUser()
+        if (!UUID_RE.test(tableId || '')) return { success: false, error: 'Mesa no encontrada' }
+
+        const table = await prisma.table.findFirst({
+            where: { id: tableId, store: { userId: user.id } },
+            include: { store: { include: { plan: true } } },
+        })
+        if (!table) return { success: false, error: 'Mesa no encontrada o sin permisos' }
+        if (!getSubscriptionInfo(table.store).canAccessMesas) {
+            return { success: false, error: 'Esta funcionalidad requiere el Plan Pro activo.' }
+        }
 
         await prisma.table.delete({ where: { id: tableId } })
         revalidateMesas()
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo eliminar la mesa') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo eliminar la mesa') }
     }
 }
 
 export async function setTableActive(tableId: string, active: boolean): Promise<ActionResult> {
     try {
-        const table = await prisma.table.findUnique({ where: { id: tableId } })
-        if (!table) return { success: false, error: 'Mesa no encontrada' }
-        await requireStoreOwner(table.storeId)
+        const user = await requireAuthenticatedUser()
+        if (!UUID_RE.test(tableId || '')) return { success: false, error: 'Mesa no encontrada' }
 
-        // Desactivar una mesa también la libera
+        const table = await prisma.table.findFirst({
+            where: { id: tableId, store: { userId: user.id } },
+            include: { store: { include: { plan: true } } },
+        })
+        if (!table) return { success: false, error: 'Mesa no encontrada o sin permisos' }
+        if (!getSubscriptionInfo(table.store).canAccessMesas) {
+            return { success: false, error: 'Esta funcionalidad requiere el Plan Pro activo.' }
+        }
+
+        const isActive = Boolean(active)
         await prisma.table.update({
             where: { id: tableId },
-            data: { isActive: active, ...(active ? {} : { waiterId: null }) },
+            data: { isActive, ...(isActive ? {} : { waiterId: null }) },
         })
         revalidateMesas()
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo actualizar la mesa') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo actualizar la mesa') }
     }
 }
 
 export async function assignWaiter(tableId: string, waiterId: string | null): Promise<ActionResult> {
     try {
-        const table = await prisma.table.findUnique({ where: { id: tableId } })
-        if (!table) return { success: false, error: 'Mesa no encontrada' }
-        await requireStoreOwner(table.storeId)
+        const user = await requireAuthenticatedUser()
+        if (!UUID_RE.test(tableId || '')) return { success: false, error: 'Mesa no encontrada' }
+
+        const table = await prisma.table.findFirst({
+            where: { id: tableId, store: { userId: user.id } },
+            include: { store: { include: { plan: true } } },
+        })
+        if (!table) return { success: false, error: 'Mesa no encontrada o sin permisos' }
+        if (!getSubscriptionInfo(table.store).canAccessMesas) {
+            return { success: false, error: 'Esta funcionalidad requiere el Plan Pro activo.' }
+        }
 
         if (waiterId) {
             const waiter = await prisma.waiter.findFirst({
@@ -301,12 +367,12 @@ export async function assignWaiter(tableId: string, waiterId: string | null): Pr
         revalidateMesas()
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo asignar el mesero') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo asignar el mesero') }
     }
 }
 
 // ==============================================================================
-// SESIÓN DEL MESERO (público, protegido por la clave de acceso)
+// SESIÓN DEL MESERO (protegida por rate limit por local + límite de largo pre-scrypt)
 // ==============================================================================
 
 export async function signInWaiter(
@@ -314,20 +380,38 @@ export async function signInWaiter(
     accessCode: string
 ): Promise<ActionResult<{ waiter?: { id: string; name: string } }>> {
     try {
-        const headersList = await headers()
-        const clientIp = headersList.get('x-forwarded-for')?.split(',')[0]?.trim() || headersList.get('x-real-ip') || 'anonymous'
-        const rateLimitKey = `waiter_login:${slug}:${clientIp}`
+        const cleanSlug = (slug || '').trim().toLowerCase().slice(0, 80)
+        if (!cleanSlug) return { success: false, error: 'Clave incorrecta.' }
 
-        const { allowed, remainingSec } = checkWaiterRateLimit(rateLimitKey, 5, 60_000)
-        if (!allowed) {
-            return { success: false, error: `Demasiados intentos fallidos. Intenta de nuevo en ${remainingSec} segundos.` }
+        // Límite de peticiones por negocio (previene fuerza bruta y DoS sobre scrypt)
+        const rl = checkRateLimit(`waiter-login:${cleanSlug}`, {
+            limit: 10,
+            windowMs: 5 * 60 * 1000,
+        })
+        if (!rl.allowed) {
+            return {
+                success: false,
+                error: `Demasiados intentos fallidos. Intenta de nuevo en ${rl.retryAfterSec} segundos.`,
+            }
         }
 
-        const store = await prisma.store.findUnique({ where: { slug } })
-        if (!store) return { success: false, error: 'Clave incorrecta.' }
+        // Acotar largo de la clave ANTES de ejecutar scryptSync (mitiga CPU DoS)
+        if (typeof accessCode !== 'string' || accessCode.length > 32) {
+            return { success: false, error: 'Clave incorrecta.' }
+        }
 
         const code = normalizeAccessCode(accessCode)
-        if (code.length < 4) return { success: false, error: 'Clave incorrecta.' }
+        if (code.length < 4 || code.length > 20) {
+            return { success: false, error: 'Clave incorrecta.' }
+        }
+
+        const store = await prisma.store.findUnique({
+            where: { slug: cleanSlug },
+            include: { plan: true },
+        })
+        if (!store || !getSubscriptionInfo(store).canAccessWaiters) {
+            return { success: false, error: 'Clave incorrecta.' }
+        }
 
         const hash = hashAccessCode(store.id, code)
         const waiter = await prisma.waiter.findFirst({
@@ -336,14 +420,12 @@ export async function signInWaiter(
         })
         if (!waiter) return { success: false, error: 'Clave incorrecta.' }
 
-        // Login exitoso: limpiar contador de intentos fallidos
-        clearWaiterRateLimit(rateLimitKey)
+        clearRateLimit(`waiter-login:${cleanSlug}`)
 
         const token = randomBytes(32).toString('hex')
         const tokenHash = createHash('sha256').update(token).digest('hex')
 
         await prisma.$transaction([
-            // Limpia sesiones vencidas de este mesero
             prisma.waiterSession.deleteMany({
                 where: { waiterId: waiter.id, expiresAt: { lt: new Date() } },
             }),
@@ -359,7 +441,7 @@ export async function signInWaiter(
         await setWaiterSessionCookie(token)
         return { success: true, waiter }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo iniciar sesión') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo iniciar sesión') }
     }
 }
 
@@ -372,12 +454,12 @@ export async function signOutWaiter(): Promise<ActionResult> {
         await clearWaiterSessionCookie()
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo cerrar la sesión') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo cerrar la sesión') }
     }
 }
 
 // ==============================================================================
-// TOMA / LIBERACIÓN DE MESAS (solo mesero con sesión válida)
+// TOMA / LIBERACIÓN DE MESAS (solo mesero con sesión válida y tienda Pro activa)
 // ==============================================================================
 
 export async function claimTable(
@@ -386,20 +468,22 @@ export async function claimTable(
     try {
         const session = await getSessionWaiter()
         if (!session) return { success: false, error: 'Tu sesión expiró. Ingresa tu clave de nuevo.' }
+        if (!UUID_RE.test(tableId || '')) return { success: false, error: 'Mesa no disponible' }
+
+        const storeCheck = await requireActiveProStoreById(session.storeId)
+        if (!storeCheck.ok) return { success: false, error: storeCheck.error }
 
         const table = await prisma.table.findUnique({ where: { id: tableId } })
         if (!table || !table.isActive || table.storeId !== session.storeId) {
             return { success: false, error: 'Mesa no disponible' }
         }
 
-        // Idempotente: si ya es suya, no hace falta reclamar
         if (table.waiterId === session.id) {
             return { success: true, table: { id: table.id, number: table.number, qrToken: table.qrToken } }
         }
 
-        // Condición de carrera resuelta en DB: solo gana quien hace match con waiterId IS NULL
         const claimed = await prisma.table.updateMany({
-            where: { id: tableId, isActive: true, waiterId: null },
+            where: { id: tableId, storeId: session.storeId, isActive: true, waiterId: null },
             data: { waiterId: session.id },
         })
 
@@ -409,7 +493,7 @@ export async function claimTable(
 
         return { success: false, error: 'La mesa ya fue tomada por otro mesero' }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo tomar la mesa') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo tomar la mesa') }
     }
 }
 
@@ -417,78 +501,86 @@ export async function releaseTable(tableId: string): Promise<ActionResult> {
     try {
         const session = await getSessionWaiter()
         if (!session) return { success: false, error: 'Tu sesión expiró. Ingresa tu clave de nuevo.' }
+        if (!UUID_RE.test(tableId || '')) return { success: false, error: 'Mesa no encontrada' }
+
+        const storeCheck = await requireActiveProStoreById(session.storeId)
+        if (!storeCheck.ok) return { success: false, error: storeCheck.error }
 
         const released = await prisma.table.updateMany({
-            where: { id: tableId, waiterId: session.id },
+            where: { id: tableId, storeId: session.storeId, waiterId: session.id },
             data: { waiterId: null },
         })
         if (released.count === 0) return { success: false, error: 'Esta mesa no es tuya' }
 
         return { success: true }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo liberar la mesa') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo liberar la mesa') }
     }
 }
 
 // ==============================================================================
-// DISPONIBILIDAD (lectura pública para el picker de mesas / fallback polling)
+// DISPONIBILIDAD DE MESAS (requiere sesión de mesero del mismo local)
 // ==============================================================================
 
 export async function getTableStatuses(storeId: string): Promise<
     ActionResult<{ tables?: Array<{ id: string; number: string; waiterId: string | null; isActive: boolean }> }>
 > {
     try {
-        const tables = await prisma.table.findMany({
-            where: { storeId, isActive: true },
-            select: { id: true, number: true, waiterId: true, isActive: true },
-            orderBy: { number: 'asc' },
-        })
-        return { success: true, tables }
-    } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudieron cargar las mesas') }
-    }
-}
-
-// ==============================================================================
-// MIS MESAS — panel del mesero /mesero/[slug] (docs/DESIGN.md §18, T54)
-// ==============================================================================
-
-/**
- * Mesas de la SESIÓN ACTUAL (asignadas por admin + tomadas por ella) y activas.
- * A diferencia de `getTableStatuses` (lectura pública, sin tokens), aquí sí se
- * devuelve `qrToken`: solo la dueña de la mesa puede abrir /menu?mesa=<token>.
- * Si la sesión pertenece a otro store → error (nunca lista de otro local).
- */
-export async function getMyTables(storeId: string): Promise<
-    ActionResult<{ tables: Array<{ id: string; number: string; qrToken: string }> }>
-> {
-    try {
+        if (!UUID_RE.test(storeId || '')) {
+            return { success: false, error: 'Negocio no válido' }
+        }
         const session = await getSessionWaiter()
         if (!session || session.storeId !== storeId) {
             return { success: false, error: 'Tu sesión expiró. Ingresa tu clave de nuevo.' }
         }
 
+        const storeCheck = await requireActiveProStoreById(session.storeId)
+        if (!storeCheck.ok) return { success: false, error: storeCheck.error }
+
         const tables = await prisma.table.findMany({
-            where: { storeId, waiterId: session.id, isActive: true },
+            where: { storeId: session.storeId, isActive: true },
+            select: { id: true, number: true, waiterId: true, isActive: true },
+            orderBy: { number: 'asc' },
+        })
+        return { success: true, tables }
+    } catch (e) {
+        return { success: false, error: safeErrMsg(e, 'No se pudieron cargar las mesas') }
+    }
+}
+
+// ==============================================================================
+// MIS MESAS — panel del mesero /mesero/[slug]
+// ==============================================================================
+
+export async function getMyTables(storeId: string): Promise<
+    ActionResult<{ tables: Array<{ id: string; number: string; qrToken: string }> }>
+> {
+    try {
+        if (!UUID_RE.test(storeId || '')) {
+            return { success: false, error: 'Negocio no válido' }
+        }
+        const session = await getSessionWaiter()
+        if (!session || session.storeId !== storeId) {
+            return { success: false, error: 'Tu sesión expiró. Ingresa tu clave de nuevo.' }
+        }
+
+        const storeCheck = await requireActiveProStoreById(session.storeId)
+        if (!storeCheck.ok) return { success: false, error: storeCheck.error }
+
+        const tables = await prisma.table.findMany({
+            where: { storeId: session.storeId, waiterId: session.id, isActive: true },
             select: { id: true, number: true, qrToken: true },
             orderBy: { number: 'asc' },
         })
         return { success: true, tables }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudieron cargar tus mesas') }
+        return { success: false, error: safeErrMsg(e, 'No se pudieron cargar tus mesas') }
     }
 }
 
 // ==============================================================================
-// PEDIDOS DEL MESERO (v2.1 — docs/DESIGN.md §18-19, T53/T55/T62)
-// public.orders NO es modelo Prisma (FK a auth.users) ⇒ SQL crudo, como en
-// orders.ts. El RLS de orders no da SELECT a anon, así que el panel del mesero
-// NO se suscribe a la tabla: recibe un ping por Realtime Broadcast
-// (`waiter-<waiterId>`, emitido por el trigger `trg_broadcast_waiter_order`) y
-// relee con estas actions, autenticadas por la cookie httpOnly (T62).
+// PEDIDOS DEL MESERO
 // ==============================================================================
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type WaiterOrderStatus = 'pending' | 'cooking' | 'completed' | 'cancelled'
 
@@ -500,12 +592,10 @@ export interface WaiterOrder {
     status: WaiterOrderStatus
     tableNumber: string | null
     createdAt: Date
-    /** null = sin entregar; sello "Entregado" sobre la columna Listos. */
     deliveredAt: Date | null
     deliveredBy: string | null
 }
 
-/** Fila cruda de public.orders (mapeada a WaiterOrder antes de devolverla). */
 type RawWaiterOrderRow = {
     id: string
     customerName: string
@@ -518,17 +608,14 @@ type RawWaiterOrderRow = {
     deliveredBy: string | null
 }
 
-/**
- * "Mis pedidos": SOLO los de la sesión actual (`waiter_id` propio) y de HOY,
- * más recientes primero. Sin sesión válida → error (nunca lista de otros).
- */
 export async function getWaiterOrders(): Promise<ActionResult<{ orders: WaiterOrder[] }>> {
     try {
         const session = await getSessionWaiter()
         if (!session) return { success: false, error: 'Tu sesión expiró. Ingresa tu clave de nuevo.' }
 
-        // Día local desde medianoche — mismo criterio que el filtro de hoy de
-        // /dashboard/pedidos (startOfToday.setHours(0,0,0,0)).
+        const storeCheck = await requireActiveProStoreById(session.storeId)
+        if (!storeCheck.ok) return { success: false, error: storeCheck.error }
+
         const startOfToday = new Date()
         startOfToday.setHours(0, 0, 0, 0)
 
@@ -563,22 +650,19 @@ export async function getWaiterOrders(): Promise<ActionResult<{ orders: WaiterOr
 
         return { success: true, orders }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudieron cargar tus pedidos') }
+        return { success: false, error: safeErrMsg(e, 'No se pudieron cargar tus pedidos') }
     }
 }
 
-/**
- * Sello "Entregado" por el MESERO (docs/DESIGN.md §19):
- * exige sesión válida + `waiter_id` propio + `status='completed'`.
- * Idempotente: si ya estaba entregado, el UPDATE sigue coincidiendo y solo
- * sobrescribe `delivered_at`/`delivered_by` (sin error, sin doble sello).
- */
 export async function markOrderDelivered(orderId: string): Promise<ActionResult<{ deliveredAt: Date }>> {
     try {
         if (!UUID_RE.test(orderId || '')) return { success: false, error: 'Pedido no encontrado' }
 
         const session = await getSessionWaiter()
         if (!session) return { success: false, error: 'Tu sesión expiró. Ingresa tu clave de nuevo.' }
+
+        const storeCheck = await requireActiveProStoreById(session.storeId)
+        if (!storeCheck.ok) return { success: false, error: storeCheck.error }
 
         const updated = await prisma.$queryRaw<Array<{ deliveredAt: Date }>>`
             UPDATE public.orders
@@ -590,14 +674,15 @@ export async function markOrderDelivered(orderId: string): Promise<ActionResult<
         `
         if (updated.length === 1) return { success: true, deliveredAt: updated[0].deliveredAt }
 
-        // ¿Por qué no coincidió? (solo metadatos; nunca items ni datos de clientes)
-        const rows = await prisma.$queryRaw<Array<{ waiterId: string | null; status: string }>>`
-            SELECT waiter_id AS "waiterId", status FROM public.orders WHERE id = ${orderId}::uuid
+        // Sin oráculo cross-waiter: verificar solo dentro de los pedidos del propio mesero
+        const ownOrder = await prisma.$queryRaw<Array<{ status: string }>>`
+            SELECT status FROM public.orders
+             WHERE id = ${orderId}::uuid
+               AND waiter_id = ${session.id}
         `
-        if (rows.length === 0) return { success: false, error: 'Pedido no encontrado' }
-        if (rows[0].waiterId !== session.id) return { success: false, error: 'Este pedido no es tuyo' }
+        if (ownOrder.length === 0) return { success: false, error: 'Pedido no encontrado o sin permisos' }
         return { success: false, error: 'El pedido aún no está listo para entregarlo' }
     } catch (e) {
-        return { success: false, error: errMsg(e, 'No se pudo marcar el pedido como entregado') }
+        return { success: false, error: safeErrMsg(e, 'No se pudo marcar el pedido como entregado') }
     }
 }

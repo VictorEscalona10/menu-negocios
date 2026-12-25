@@ -2,7 +2,29 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+function hasSupabaseAuthCookie(request: NextRequest): boolean {
+    return request.cookies.getAll().some((c) => c.name.startsWith('sb-'))
+}
+
 export async function middleware(request: NextRequest) {
+    const pathname = request.nextUrl.pathname
+
+    const isProtectedAppRoute =
+        pathname.startsWith('/dashboard') || pathname.startsWith('/onboarding')
+    const isAuthRoute =
+        pathname.startsWith('/login') ||
+        pathname.startsWith('/register') ||
+        pathname.startsWith('/forgot-password')
+    const isApiRoute = pathname.startsWith('/api/')
+
+    // Optimización y anti-amplificación: en páginas públicas (/, /menu/*, /mesero/*, /privacidad, /terminos)
+    // sin cookies de sesión de Supabase, no consultar supabase.auth.getUser() en cada hit.
+    if (!isProtectedAppRoute && !isAuthRoute && !isApiRoute && !hasSupabaseAuthCookie(request)) {
+        return NextResponse.next({
+            request: { headers: request.headers },
+        })
+    }
+
     let response = NextResponse.next({
         request: {
             headers: request.headers,
@@ -33,26 +55,32 @@ export async function middleware(request: NextRequest) {
     )
 
     // Obtenemos y refrescamos el usuario actual
-    const { data: { user } } = await supabase.auth.getUser()
+    const {
+        data: { user },
+    } = await supabase.auth.getUser()
 
-    const pathname = request.nextUrl.pathname
     const isRecoveryPending = request.cookies.get('komy_recovery_pending')?.value === '1'
 
     // Si el usuario está en medio de una recuperación de contraseña verificada,
-    // obligarlo a terminar de establecer su nueva contraseña antes de acceder al panel.
-    if (
-        user &&
-        isRecoveryPending &&
-        (pathname.startsWith('/dashboard') ||
-            pathname.startsWith('/onboarding') ||
+    // bloquear también /api/* y redirigir rutas del panel hasta que termine de cambiar su clave.
+    if (user && isRecoveryPending) {
+        if (isApiRoute && !pathname.startsWith('/api/webhooks/')) {
+            return NextResponse.json(
+                { error: 'Debes completar el cambio de contraseña antes de continuar.' },
+                { status: 403 }
+            )
+        }
+        if (
+            isProtectedAppRoute ||
             pathname.startsWith('/login') ||
-            pathname.startsWith('/register'))
-    ) {
-        return NextResponse.redirect(new URL('/forgot-password?step=reset', request.url))
+            pathname.startsWith('/register')
+        ) {
+            return NextResponse.redirect(new URL('/forgot-password?step=reset', request.url))
+        }
     }
 
     // Proteger todas las rutas que empiecen con /dashboard o /onboarding
-    if ((pathname.startsWith('/dashboard') || pathname.startsWith('/onboarding')) && !user) {
+    if (isProtectedAppRoute && !user) {
         return NextResponse.redirect(new URL('/login', request.url))
     }
 

@@ -2,8 +2,9 @@
 'use server'
 
 import { prisma } from '@/lib/prisma'
-import { verifyStoreOwnership } from '@/src/actions/subscription'
+import { requireStoreAccess } from '@/lib/subscription-server'
 import { getSubscriptionInfo } from '@/lib/subscription'
+import { checkRateLimit } from '@/lib/rate-limit'
 import {
     AnalyticsDateRange,
     normalizeAnalyticsRange,
@@ -118,7 +119,7 @@ export async function getStoreAnalytics(
 ): Promise<StoreAnalyticsResponse> {
     try {
         // 1. Validar autenticación y pertenencia de la tienda
-        const { store } = await verifyStoreOwnership(storeId)
+        const { store } = await requireStoreAccess(storeId, { allowBlocked: true })
 
         // 2. Verificar estado de suscripción y reglas del plan (T80)
         const subscription = getSubscriptionInfo(store)
@@ -551,7 +552,7 @@ export async function getStoreAnalytics(
                 totalRevenue,
                 totalOrders,
                 averageTicket,
-                items,
+                items: isPro ? items : items.slice(0, 5),
                 topSoldByQuantity: finalTopSoldByQuantity,
                 topSoldByRevenue: finalTopSoldByRevenue,
                 lowRotationProducts: finalLowRotation,
@@ -573,8 +574,7 @@ export async function getStoreAnalytics(
         }
     } catch (error) {
         console.error('[getStoreAnalytics] Error al calcular estadísticas:', error)
-        const msg = error instanceof Error ? error.message : 'Error interno al consultar estadísticas'
-        return { success: false, error: msg }
+        return { success: false, error: 'Error interno al consultar estadísticas' }
     }
 }
 
@@ -590,7 +590,7 @@ export async function logOrderIntent(storeId: string, total: number, deliveryTyp
             return { success: false }
         }
 
-        if (typeof total !== 'number' || isNaN(total) || total <= 0 || total > 100_000) {
+        if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0 || total > 100_000) {
             return { success: false }
         }
 
@@ -599,12 +599,20 @@ export async function logOrderIntent(storeId: string, total: number, deliveryTyp
             return { success: false }
         }
 
+        const rl = checkRateLimit(`order-intent:${storeId}`, {
+            limit: 60,
+            windowMs: 60 * 1000,
+        })
+        if (!rl.allowed) {
+            return { success: false }
+        }
+
         const storeExists = await prisma.store.findUnique({
             where: { id: storeId },
-            select: { id: true },
+            select: { id: true, isActive: true },
         })
 
-        if (!storeExists) {
+        if (!storeExists || !storeExists.isActive) {
             return { success: false }
         }
 

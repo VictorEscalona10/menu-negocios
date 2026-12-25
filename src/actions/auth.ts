@@ -4,35 +4,47 @@
 import { createClient } from '@/utils/supabase/server'
 import { redirect } from 'next/navigation'
 import { cookies, headers } from 'next/headers'
+import { resolveSafeOriginFromHeaders } from '@/lib/security'
+import { checkRateLimit, clearRateLimit } from '@/lib/rate-limit'
 
 const RECOVERY_PENDING_COOKIE = 'komy_recovery_pending'
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const MIN_PASSWORD_LENGTH = 8
+const MAX_PASSWORD_LENGTH = 72
 
 async function getAppOrigin() {
-    const envUrl = process.env.NEXT_PUBLIC_URL?.trim().replace(/\/+$/, '')
-    if (envUrl && /^https?:\/\//i.test(envUrl)) {
-        return envUrl
-    }
     const headersList = await headers()
-    const host = headersList.get('host') ?? 'localhost:3000'
-    const proto = headersList.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https')
-    return `${proto}://${host}`
+    return resolveSafeOriginFromHeaders(headersList)
 }
 
 export async function signOut() {
-    const supabase = await createClient();
-    const cookieStore = await cookies();
-    cookieStore.delete(RECOVERY_PENDING_COOKIE);
+    const supabase = await createClient()
+    const cookieStore = await cookies()
+    cookieStore.delete(RECOVERY_PENDING_COOKIE)
 
-    await supabase.auth.signOut();
+    await supabase.auth.signOut()
 
-    redirect('/login');
+    redirect('/login')
 }
 
 export async function signInAction(formData: FormData) {
     const email = (formData.get('email') as string || '').trim().toLowerCase()
     const password = (formData.get('password') as string || '')
 
-    if (!email || !password) return { error: "Por favor, completa todos los campos." }
+    if (!email || !password) return { error: 'Por favor, completa todos los campos.' }
+    if (email.length > 254 || !EMAIL_REGEX.test(email)) {
+        return { error: 'Credenciales incorrectas. Revisa tu correo o contraseña.' }
+    }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+        return { error: 'Credenciales incorrectas. Revisa tu correo o contraseña.' }
+    }
+
+    const rl = checkRateLimit(`signin:${email}`, { limit: 8, windowMs: 15 * 60 * 1000 })
+    if (!rl.allowed) {
+        return {
+            error: `Demasiados intentos fallidos. Espera ${rl.retryAfterSec} segundos antes de intentarlo de nuevo.`,
+        }
+    }
 
     const supabase = await createClient()
 
@@ -42,9 +54,10 @@ export async function signInAction(formData: FormData) {
     })
 
     if (error) {
-        return { error: "Credenciales incorrectas. Revisa tu correo o contraseña." }
+        return { error: 'Credenciales incorrectas. Revisa tu correo o contraseña.' }
     }
 
+    clearRateLimit(`signin:${email}`)
     const cookieStore = await cookies()
     cookieStore.delete(RECOVERY_PENDING_COOKIE)
 
@@ -56,50 +69,54 @@ export async function signUpAction(formData: FormData) {
     const password = (formData.get('password') as string || '')
 
     if (!email || !password) {
-        return { error: "Por favor, completa todos los campos requeridos." }
+        return { error: 'Por favor, completa todos los campos requeridos.' }
     }
 
-    // Validación estricta de correo electrónico
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-    if (!emailRegex.test(email)) {
-        return { error: "Por favor, ingresa un formato de correo electrónico válido (ej: nombre@correo.com)." }
+    if (email.length > 254 || !EMAIL_REGEX.test(email)) {
+        return { error: 'Por favor, ingresa un formato de correo electrónico válido (ej: nombre@correo.com).' }
     }
 
-    // Validación de longitud de contraseña
-    if (password.length < 6) {
-        return { error: "La contraseña debe tener al menos 6 caracteres." }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+        return { error: `La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.` }
+    }
+
+    if (password.length > MAX_PASSWORD_LENGTH) {
+        return { error: `La contraseña no puede superar los ${MAX_PASSWORD_LENGTH} caracteres.` }
+    }
+
+    const rl = checkRateLimit(`signup:${email}`, { limit: 5, windowMs: 15 * 60 * 1000 })
+    if (!rl.allowed) {
+        return {
+            error: `Has realizado demasiadas solicitudes. Espera ${rl.retryAfterSec} segundos.`,
+        }
     }
 
     const supabase = await createClient()
-
-    // Obtener la URL de origen para redireccionar al callback tras verificar
-    const headersList = await headers()
-    const host = headersList.get('host') ?? 'localhost:3000'
-    const proto = headersList.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https')
-    const origin = `${proto}://${host}`
+    const origin = await getAppOrigin()
 
     const { data, error } = await supabase.auth.signUp({
         email,
         password,
         options: {
             emailRedirectTo: `${origin}/auth/callback`,
-        }
+        },
     })
 
     if (error) {
         const errorMsg = error.message.toLowerCase()
-        if (errorMsg.includes('already registered') || errorMsg.includes('user already exists')) {
-            return { error: "Este correo electrónico ya está registrado. Por favor, inicia sesión." }
+        if (errorMsg.includes('rate limit') || errorMsg.includes('security purposes')) {
+            return { error: 'Por seguridad, espera unos segundos antes de intentar registrarte nuevamente.' }
         }
-        return { error: error.message || "No se pudo completar el registro. Inténtalo de nuevo." }
+        if (errorMsg.includes('already registered') || errorMsg.includes('user already exists')) {
+            return { error: 'No fue posible crear la cuenta con este correo. Si ya tienes cuenta, inicia sesión o recupera tu contraseña.' }
+        }
+        return { error: 'No se pudo completar el registro. Inténtalo de nuevo.' }
     }
 
-    // Si el usuario ya existe en Supabase y tiene confirmación previa, identities viene vacío
     if (data.user && data.user.identities && data.user.identities.length === 0) {
-        return { error: "Este correo ya se encuentra registrado. Por favor, inicia sesión con tu contraseña." }
+        return { error: 'No fue posible crear la cuenta con este correo. Si ya tienes cuenta, inicia sesión o recupera tu contraseña.' }
     }
 
-    // Si Supabase tiene autoconfirmación activa y generó sesión directamente
     if (data.session) {
         redirect('/dashboard')
     }
@@ -107,32 +124,37 @@ export async function signUpAction(formData: FormData) {
     return {
         success: true,
         email,
-        message: "Código de verificación enviado a tu correo."
+        message: 'Código de verificación enviado a tu correo.',
     }
 }
 
 export async function verifyOtpAction({ email, token }: { email: string; token: string }) {
     const cleanEmail = (email || '').trim().toLowerCase()
-    const cleanToken = (token || '').trim().replace(/\s+/g, '')
+    const cleanToken = (token || '').trim().replace(/\D/g, '')
 
-    if (!cleanEmail) {
-        return { error: "Correo electrónico no válido." }
+    if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+        return { error: 'Correo electrónico no válido.' }
     }
 
-    if (!cleanToken || cleanToken.length !== 8) {
-        return { error: "Por favor, ingresa el código de 8 dígitos que llegó a tu correo." }
+    if (cleanToken.length < 6 || cleanToken.length > 8) {
+        return { error: 'Por favor, ingresa el código numérico completo que llegó a tu correo.' }
+    }
+
+    const rl = checkRateLimit(`verify-signup:${cleanEmail}`, { limit: 6, windowMs: 15 * 60 * 1000 })
+    if (!rl.allowed) {
+        return {
+            error: `Demasiados intentos con el código. Espera ${rl.retryAfterSec} segundos o solicita uno nuevo.`,
+        }
     }
 
     const supabase = await createClient()
 
-    // 1. Intentar verificación con tipo 'signup'
     let { data, error } = await supabase.auth.verifyOtp({
         email: cleanEmail,
         token: cleanToken,
         type: 'signup',
     })
 
-    // 2. Si falla como signup, intentar con tipo 'email' (compatibilidad con diferentes configuraciones de Supabase)
     if (error) {
         const fallback = await supabase.auth.verifyOtp({
             email: cleanEmail,
@@ -145,42 +167,45 @@ export async function verifyOtpAction({ email, token }: { email: string; token: 
         }
     }
 
-    if (error) {
+    if (error || !data?.session) {
         return {
-            error: "El código es incorrecto o ha expirado. Por favor, verifica el código recibido o solicita uno nuevo."
+            error: 'El código es incorrecto o ha expirado. Por favor, verifica el código recibido o solicita uno nuevo.',
         }
     }
 
-    // Redirigir al dashboard (si el usuario no tiene tienda, el dashboard lo enviará a /onboarding para configurar)
+    clearRateLimit(`verify-signup:${cleanEmail}`)
     redirect('/dashboard')
 }
 
 export async function resendOtpAction({ email }: { email: string }) {
     const cleanEmail = (email || '').trim().toLowerCase()
-    if (!cleanEmail) {
-        return { error: "Correo electrónico no proporcionado." }
+    if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+        return { error: 'Correo electrónico no válido.' }
+    }
+
+    const rl = checkRateLimit(`resend-signup:${cleanEmail}`, { limit: 3, windowMs: 15 * 60 * 1000 })
+    if (!rl.allowed) {
+        return {
+            error: `Debes esperar ${rl.retryAfterSec} segundos antes de reenviar otro código.`,
+        }
     }
 
     const supabase = await createClient()
-
-    const headersList = await headers()
-    const host = headersList.get('host') ?? 'localhost:3000'
-    const proto = headersList.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https')
-    const origin = `${proto}://${host}`
+    const origin = await getAppOrigin()
 
     const { error } = await supabase.auth.resend({
         type: 'signup',
         email: cleanEmail,
         options: {
             emailRedirectTo: `${origin}/auth/callback`,
-        }
+        },
     })
 
     if (error) {
-        return { error: error.message || "No se pudo reenviar el código. Inténtalo en unos instantes." }
+        return { error: 'No se pudo reenviar el código en este momento. Inténtalo en unos instantes.' }
     }
 
-    return { success: true, message: "Hemos reenviado el código a tu correo." }
+    return { success: true, message: 'Hemos reenviado el código a tu correo.' }
 }
 
 // ==============================================================================
@@ -189,10 +214,30 @@ export async function resendOtpAction({ email }: { email: string }) {
 
 export async function requestPasswordResetOtpAction({ email }: { email: string }) {
     const cleanEmail = (email || '').trim().toLowerCase()
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-        return { error: "Por favor, ingresa un correo electrónico válido." }
+    if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+        return { error: 'Por favor, ingresa un correo electrónico válido.' }
+    }
+
+    // Rate limit por correo (máx. 3 solicitudes cada 15 min) + límite global de protección SMTP
+    const emailRl = checkRateLimit(`pw-reset-req:${cleanEmail}`, {
+        limit: 3,
+        windowMs: 15 * 60 * 1000,
+    })
+    if (!emailRl.allowed) {
+        return {
+            error: `Por seguridad, espera ${emailRl.retryAfterSec} segundos antes de solicitar otro código.`,
+        }
+    }
+
+    const globalRl = checkRateLimit('pw-reset-req:global', {
+        limit: 30,
+        windowMs: 15 * 60 * 1000,
+    })
+    if (!globalRl.allowed) {
+        return {
+            error: 'El servicio de recuperación está temporalmente ocupado. Inténtalo en unos minutos.',
+        }
     }
 
     const supabase = await createClient()
@@ -211,18 +256,18 @@ export async function requestPasswordResetOtpAction({ email }: { email: string }
             msg.includes('security purposes')
         ) {
             return {
-                error: "Por seguridad, debes esperar unos segundos antes de solicitar otro código.",
+                error: 'Por seguridad, debes esperar unos segundos antes de solicitar otro código.',
             }
         }
         return {
-            error: "No pudimos enviar el correo de recuperación en este momento. Inténtalo nuevamente.",
+            error: 'No pudimos enviar el correo de recuperación en este momento. Inténtalo nuevamente.',
         }
     }
 
     return {
         success: true,
         email: cleanEmail,
-        message: "Si el correo está registrado en Komy, te enviamos un código de verificación.",
+        message: 'Si el correo está registrado en Komy, te enviamos un código de verificación.',
     }
 }
 
@@ -236,12 +281,23 @@ export async function verifyRecoveryOtpAction({
     const cleanEmail = (email || '').trim().toLowerCase()
     const cleanToken = (token || '').trim().replace(/\D/g, '')
 
-    if (!cleanEmail) {
-        return { error: "Correo electrónico no válido." }
+    if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+        return { error: 'Correo electrónico no válido.' }
     }
 
     if (cleanToken.length < 6 || cleanToken.length > 8) {
-        return { error: "Ingresa el código numérico completo que llegó a tu correo (6 a 8 dígitos)." }
+        return { error: 'Ingresa el código numérico completo que llegó a tu correo (6 a 8 dígitos).' }
+    }
+
+    // Limitar intentos de verificación OTP por correo (máx. 5 cada 15 min)
+    const rl = checkRateLimit(`pw-reset-verify:${cleanEmail}`, {
+        limit: 5,
+        windowMs: 15 * 60 * 1000,
+    })
+    if (!rl.allowed) {
+        return {
+            error: `Demasiados intentos incorrectos. Espera ${rl.retryAfterSec} segundos o solicita un nuevo código.`,
+        }
     }
 
     const supabase = await createClient()
@@ -252,11 +308,13 @@ export async function verifyRecoveryOtpAction({
         type: 'recovery',
     })
 
-    if (error) {
+    if (error || !data?.user) {
         return {
-            error: "El código es incorrecto o ha expirado. Verifica el correo o solicita un código nuevo.",
+            error: 'El código es incorrecto o ha expirado. Verifica el correo o solicita un código nuevo.',
         }
     }
+
+    clearRateLimit(`pw-reset-verify:${cleanEmail}`)
 
     const cookieStore = await cookies()
     cookieStore.set(RECOVERY_PENDING_COOKIE, '1', {
@@ -269,7 +327,7 @@ export async function verifyRecoveryOtpAction({
 
     return {
         success: true,
-        email: data.user?.email || cleanEmail,
+        email: data.user.email || cleanEmail,
     }
 }
 
@@ -280,16 +338,26 @@ export async function updateRecoveredPasswordAction({
     password: string
     confirmPassword: string
 }) {
-    if (!password || password.length < 6) {
-        return { error: "La nueva contraseña debe tener al menos 6 caracteres." }
+    if (!password || password.length < MIN_PASSWORD_LENGTH) {
+        return { error: `La nueva contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.` }
     }
 
-    if (password.length > 72) {
-        return { error: "La contraseña no puede superar los 72 caracteres." }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+        return { error: `La contraseña no puede superar los ${MAX_PASSWORD_LENGTH} caracteres.` }
     }
 
     if (password !== confirmPassword) {
-        return { error: "Las contraseñas no coinciden. Revísalas e intenta de nuevo." }
+        return { error: 'Las contraseñas no coinciden. Revísalas e intenta de nuevo.' }
+    }
+
+    // Exigir obligatoriamente la cookie httpOnly de recuperación activa (impide cambiar clave
+    // aprovechando una sesión normal abierta sin haber verificado OTP / enlace de recuperación)
+    const cookieStore = await cookies()
+    if (cookieStore.get(RECOVERY_PENDING_COOKIE)?.value !== '1') {
+        return {
+            error: 'Tu sesión de recuperación expiró o no fue verificada. Solicita un nuevo código.',
+            expired: true,
+        }
     }
 
     const supabase = await createClient()
@@ -299,9 +367,20 @@ export async function updateRecoveredPasswordAction({
     } = await supabase.auth.getUser()
 
     if (userError || !user) {
+        cookieStore.delete(RECOVERY_PENDING_COOKIE)
         return {
-            error: "Tu sesión de recuperación expiró. Solicita un nuevo código para continuar.",
+            error: 'Tu sesión de recuperación expiró. Solicita un nuevo código para continuar.',
             expired: true,
+        }
+    }
+
+    const rl = checkRateLimit(`pw-reset-update:${user.id}`, {
+        limit: 5,
+        windowMs: 15 * 60 * 1000,
+    })
+    if (!rl.allowed) {
+        return {
+            error: `Demasiados intentos. Espera ${rl.retryAfterSec} segundos antes de intentarlo de nuevo.`,
         }
     }
 
@@ -310,16 +389,16 @@ export async function updateRecoveredPasswordAction({
     if (error) {
         const msg = error.message.toLowerCase()
         if (msg.includes('different from the old password') || msg.includes('same_password')) {
-            return { error: "La nueva contraseña debe ser diferente a tu contraseña anterior." }
+            return { error: 'La nueva contraseña debe ser diferente a tu contraseña anterior.' }
         }
         if (msg.includes('weak') || msg.includes('password')) {
-            return { error: "Elige una contraseña más segura (mínimo 6 caracteres)." }
+            return { error: `Elige una contraseña más segura (mínimo ${MIN_PASSWORD_LENGTH} caracteres).` }
         }
-        return { error: "No se pudo actualizar tu contraseña. Inténtalo nuevamente." }
+        return { error: 'No se pudo actualizar tu contraseña. Inténtalo nuevamente.' }
     }
 
-    const cookieStore = await cookies()
     cookieStore.delete(RECOVERY_PENDING_COOKIE)
+    clearRateLimit(`pw-reset-update:${user.id}`)
 
     // Invalidar sesiones previas en otros dispositivos por seguridad
     try {
@@ -344,4 +423,3 @@ export async function cancelPasswordRecoveryAction() {
 
     redirect('/login')
 }
-
