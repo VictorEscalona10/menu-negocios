@@ -2,11 +2,12 @@ import type { NextConfig } from "next";
 
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https://*.supabase.co https://images.unsplash.com https:",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://ve.dolarapi.com https://openapi.tripo3d.ai",
+  "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://ve.dolarapi.com https://openapi.tripo3d.ai https://challenges.cloudflare.com",
+  "frame-src 'self' https://challenges.cloudflare.com",
   "media-src 'self' blob: https://*.supabase.co",
   "worker-src 'self' blob:",
   "frame-ancestors 'self'",

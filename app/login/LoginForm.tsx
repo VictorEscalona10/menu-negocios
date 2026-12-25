@@ -3,16 +3,26 @@
 import { useState } from "react"
 import Link from "next/link"
 import { signInAction } from "@/src/actions/auth"
+import { TurnstileWidget, IS_TURNSTILE_ENABLED } from "@/app/components/TurnstileWidget"
 
 export function LoginForm({ initialMessage }: { initialMessage?: string }) {
     const [email, setEmail] = useState("")
+    const [captchaToken, setCaptchaToken] = useState("")
+    const [captchaReset, setCaptchaReset] = useState(0)
     const [isPending, setIsPending] = useState(false)
     const [showPassword, setShowPassword] = useState(false)
     const [errorMsg, setErrorMsg] = useState(initialMessage || "")
 
     const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault()
+        if (IS_TURNSTILE_ENABLED && !captchaToken) {
+            setErrorMsg("Completa la verificación de seguridad antes de continuar.")
+            return
+        }
         const formData = new FormData(e.currentTarget)
+        if (captchaToken) {
+            formData.set("captchaToken", captchaToken)
+        }
         setIsPending(true)
         setErrorMsg("")
         
@@ -20,6 +30,7 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
             const res = await signInAction(formData)
             if (res?.error) {
                 setErrorMsg(res.error)
+                setCaptchaReset((n) => n + 1)
             }
         } catch (err: any) {
             if (err.message && err.message.includes('NEXT_REDIRECT')) {
@@ -29,6 +40,7 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
                 throw err;
             }
             setErrorMsg("Ocurrió un error inesperado al intentar iniciar sesión.")
+            setCaptchaReset((n) => n + 1)
         } finally {
             setIsPending(false)
         }
@@ -113,9 +125,25 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
                 </div>
             </div>
 
+            {/* Honeypot invisible anti-bot */}
+            <input
+                type="text"
+                name="website"
+                tabIndex={-1}
+                autoComplete="off"
+                aria-hidden="true"
+                className="hidden"
+            />
+
+            <TurnstileWidget
+                action="login"
+                resetSignal={captchaReset}
+                onToken={setCaptchaToken}
+            />
+
             <button 
                 type="submit" 
-                disabled={isPending}
+                disabled={isPending || (IS_TURNSTILE_ENABLED && !captchaToken)}
                 className="w-full bg-black text-white rounded-2xl px-4 py-4 text-sm font-bold shadow-sm hover:bg-zinc-800 hover:-translate-y-0.5 mt-2 active:scale-95 transition-all disabled:opacity-75 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
                 {isPending ? (

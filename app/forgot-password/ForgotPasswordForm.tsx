@@ -23,6 +23,7 @@ import {
     cancelPasswordRecoveryAction,
     signOut,
 } from "@/src/actions/auth"
+import { TurnstileWidget, IS_TURNSTILE_ENABLED } from "@/app/components/TurnstileWidget"
 
 type RecoveryStep = "email" | "verify" | "reset" | "success"
 
@@ -56,6 +57,11 @@ export function ForgotPasswordForm({
     const [otpCode, setOtpCode] = useState("")
     const [password, setPassword] = useState("")
     const [confirmPassword, setConfirmPassword] = useState("")
+    const [honeypot, setHoneypot] = useState("")
+    const [captchaToken, setCaptchaToken] = useState("")
+    const [captchaReset, setCaptchaReset] = useState(0)
+    const [resendCaptchaToken, setResendCaptchaToken] = useState("")
+    const [resendCaptchaReset, setResendCaptchaReset] = useState(0)
 
     const [showPassword, setShowPassword] = useState(false)
     const [showConfirmPassword, setShowConfirmPassword] = useState(false)
@@ -117,20 +123,32 @@ export function ForgotPasswordForm({
             return
         }
 
+        if (IS_TURNSTILE_ENABLED && !captchaToken) {
+            setErrorMsg("Completa la verificación de seguridad antes de continuar.")
+            return
+        }
+
         setIsPending(true)
         try {
-            const res = await requestPasswordResetOtpAction({ email: cleanEmail })
+            const res = await requestPasswordResetOtpAction({
+                email: cleanEmail,
+                captchaToken: captchaToken || undefined,
+                honeypot,
+            })
             if (res?.error) {
                 setErrorMsg(res.error)
+                setCaptchaReset((n) => n + 1)
             } else if (res?.success) {
                 setEmail(cleanEmail)
                 setOtpCode("")
+                setResendCaptchaToken("")
                 setStep("verify")
                 setCooldown(60)
                 setInfoMsg(res.message || "Código enviado. Revisa tu bandeja de entrada o spam.")
             }
         } catch {
             setErrorMsg("Ocurrió un error al enviar el código. Inténtalo nuevamente.")
+            setCaptchaReset((n) => n + 1)
         } finally {
             setIsPending(false)
         }
@@ -139,20 +157,31 @@ export function ForgotPasswordForm({
     // Reenviar OTP en Paso 2
     const handleResendOtp = async () => {
         if (cooldown > 0 || isPending) return
+        if (IS_TURNSTILE_ENABLED && !resendCaptchaToken) {
+            setErrorMsg("Completa la verificación de seguridad para reenviar el código.")
+            return
+        }
         setErrorMsg("")
         setInfoMsg("")
         setIsPending(true)
 
         try {
-            const res = await requestPasswordResetOtpAction({ email: email.trim().toLowerCase() })
+            const res = await requestPasswordResetOtpAction({
+                email: email.trim().toLowerCase(),
+                captchaToken: resendCaptchaToken || undefined,
+                honeypot,
+            })
             if (res?.error) {
                 setErrorMsg(res.error)
+                setResendCaptchaReset((n) => n + 1)
             } else {
                 setCooldown(60)
+                setResendCaptchaReset((n) => n + 1)
                 setInfoMsg("Enviamos un nuevo código a tu correo.")
             }
         } catch {
             setErrorMsg("No se pudo reenviar el código. Inténtalo nuevamente.")
+            setResendCaptchaReset((n) => n + 1)
         } finally {
             setIsPending(false)
         }
@@ -409,9 +438,27 @@ export function ForgotPasswordForm({
                         </div>
                     </div>
 
+                    {/* Honeypot invisible anti-bot */}
+                    <input
+                        type="text"
+                        name="website"
+                        value={honeypot}
+                        onChange={(e) => setHoneypot(e.target.value)}
+                        tabIndex={-1}
+                        autoComplete="off"
+                        aria-hidden="true"
+                        className="hidden"
+                    />
+
+                    <TurnstileWidget
+                        action="forgot-password"
+                        resetSignal={captchaReset}
+                        onToken={setCaptchaToken}
+                    />
+
                     <button
                         type="submit"
-                        disabled={isPending}
+                        disabled={isPending || (IS_TURNSTILE_ENABLED && !captchaToken)}
                         className="w-full bg-black text-white rounded-2xl px-4 py-4 text-sm font-bold shadow-sm hover:bg-zinc-800 hover:-translate-y-0.5 active:scale-[0.98] transition-all disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                     >
                         {isPending ? (
@@ -489,6 +536,14 @@ export function ForgotPasswordForm({
                         )}
                     </button>
 
+                    {IS_TURNSTILE_ENABLED && cooldown === 0 && (
+                        <TurnstileWidget
+                            action="resend-otp"
+                            resetSignal={resendCaptchaReset}
+                            onToken={setResendCaptchaToken}
+                        />
+                    )}
+
                     <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 text-xs text-zinc-500 font-semibold border-t border-zinc-100">
                         <button
                             type="button"
@@ -496,6 +551,7 @@ export function ForgotPasswordForm({
                                 setStep("email")
                                 setErrorMsg("")
                                 setInfoMsg("")
+                                setCaptchaReset((n) => n + 1)
                             }}
                             className="inline-flex items-center gap-1.5 text-zinc-600 hover:text-black transition-colors cursor-pointer"
                         >
@@ -506,9 +562,9 @@ export function ForgotPasswordForm({
                         <button
                             type="button"
                             onClick={handleResendOtp}
-                            disabled={cooldown > 0 || isPending}
+                            disabled={cooldown > 0 || isPending || (IS_TURNSTILE_ENABLED && !resendCaptchaToken)}
                             className={`inline-flex items-center gap-1.5 transition-colors ${
-                                cooldown > 0
+                                cooldown > 0 || (IS_TURNSTILE_ENABLED && !resendCaptchaToken)
                                     ? "text-zinc-400 cursor-not-allowed"
                                     : "text-zinc-900 hover:underline cursor-pointer"
                             }`}

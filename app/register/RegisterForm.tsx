@@ -14,6 +14,7 @@ import {
     ArrowLeft 
 } from "lucide-react"
 import { signUpAction, verifyOtpAction, resendOtpAction } from "@/src/actions/auth"
+import { TurnstileWidget, IS_TURNSTILE_ENABLED } from "@/app/components/TurnstileWidget"
 
 export function RegisterForm({
     initialEmail = "",
@@ -39,6 +40,11 @@ export function RegisterForm({
     const [confirmPassword, setConfirmPassword] = useState("")
     const [otpCode, setOtpCode] = useState("")
     const [acceptedTerms, setAcceptedTerms] = useState(false)
+    const [honeypot, setHoneypot] = useState("")
+    const [captchaToken, setCaptchaToken] = useState("")
+    const [captchaReset, setCaptchaReset] = useState(0)
+    const [resendCaptchaToken, setResendCaptchaToken] = useState("")
+    const [resendCaptchaReset, setResendCaptchaReset] = useState(0)
     
     // Estados de UI
     const [showPassword, setShowPassword] = useState(false)
@@ -101,18 +107,29 @@ export function RegisterForm({
             return
         }
 
+        if (IS_TURNSTILE_ENABLED && !captchaToken) {
+            setErrorMsg("Completa la verificación de seguridad antes de continuar.")
+            return
+        }
+
         setIsPending(true)
         const formData = new FormData()
         formData.append("email", cleanEmail)
         formData.append("password", password)
+        formData.append("website", honeypot)
+        if (captchaToken) {
+            formData.append("captchaToken", captchaToken)
+        }
 
         try {
             const res = await signUpAction(formData)
             if (res?.error) {
                 setErrorMsg(res.error)
+                setCaptchaReset((n) => n + 1)
             } else if (res?.success) {
                 setStep("verify")
                 setCooldown(60) // 60 segundos de cooldown para reenvío
+                setResendCaptchaToken("")
                 setSuccessMsg("¡Código enviado! Revisa tu bandeja de entrada o spam.")
             }
         } catch (err: any) {
@@ -124,6 +141,7 @@ export function RegisterForm({
                 throw err
             }
             setErrorMsg("Ocurrió un error al procesar tu solicitud. Inténtalo de nuevo.")
+            setCaptchaReset((n) => n + 1)
         } finally {
             setIsPending(false)
         }
@@ -168,20 +186,30 @@ export function RegisterForm({
     // Reenviar código OTP
     const handleResendOtp = async () => {
         if (cooldown > 0 || isPending) return
+        if (IS_TURNSTILE_ENABLED && !resendCaptchaToken) {
+            setErrorMsg("Completa la verificación de seguridad para reenviar el código.")
+            return
+        }
         setErrorMsg("")
         setSuccessMsg("")
         setIsPending(true)
 
         try {
-            const res = await resendOtpAction({ email: email.trim().toLowerCase() })
+            const res = await resendOtpAction({
+                email: email.trim().toLowerCase(),
+                captchaToken: resendCaptchaToken || undefined,
+            })
             if (res?.error) {
                 setErrorMsg(res.error)
+                setResendCaptchaReset((n) => n + 1)
             } else {
                 setCooldown(60)
+                setResendCaptchaReset((n) => n + 1)
                 setSuccessMsg("Hemos enviado un nuevo código a tu correo.")
             }
         } catch (err) {
             setErrorMsg("No se pudo reenviar el código. Inténtalo nuevamente.")
+            setResendCaptchaReset((n) => n + 1)
         } finally {
             setIsPending(false)
         }
@@ -362,10 +390,28 @@ export function RegisterForm({
                         </label>
                     </div>
 
+                    {/* Honeypot invisible anti-bot */}
+                    <input
+                        type="text"
+                        name="website"
+                        value={honeypot}
+                        onChange={(e) => setHoneypot(e.target.value)}
+                        tabIndex={-1}
+                        autoComplete="off"
+                        aria-hidden="true"
+                        className="hidden"
+                    />
+
+                    <TurnstileWidget
+                        action="register"
+                        resetSignal={captchaReset}
+                        onToken={setCaptchaToken}
+                    />
+
                     {/* Botón de Envío */}
                     <button
                         type="submit"
-                        disabled={isPending}
+                        disabled={isPending || (IS_TURNSTILE_ENABLED && !captchaToken)}
                         className="w-full bg-black text-white rounded-2xl px-4 py-4 text-sm font-bold shadow-sm hover:bg-zinc-800 hover:-translate-y-0.5 mt-2 active:scale-95 transition-all disabled:opacity-75 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                     >
                         {isPending ? (
@@ -432,6 +478,15 @@ export function RegisterForm({
                         )}
                     </button>
 
+                    {/* Verificación Turnstile para reenviar cuando termina el cooldown */}
+                    {IS_TURNSTILE_ENABLED && cooldown === 0 && (
+                        <TurnstileWidget
+                            action="resend-otp"
+                            resetSignal={resendCaptchaReset}
+                            onToken={setResendCaptchaToken}
+                        />
+                    )}
+
                     {/* Acciones adicionales: Reenviar código y Cambiar correo */}
                     <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 text-xs text-zinc-500 font-semibold border-t border-zinc-100">
                         <button
@@ -440,6 +495,7 @@ export function RegisterForm({
                                 setStep("register")
                                 setErrorMsg("")
                                 setSuccessMsg("")
+                                setCaptchaReset((n) => n + 1)
                             }}
                             className="inline-flex items-center gap-1.5 text-zinc-600 hover:text-black transition-colors"
                         >
@@ -450,9 +506,9 @@ export function RegisterForm({
                         <button
                             type="button"
                             onClick={handleResendOtp}
-                            disabled={cooldown > 0 || isPending}
+                            disabled={cooldown > 0 || isPending || (IS_TURNSTILE_ENABLED && !resendCaptchaToken)}
                             className={`inline-flex items-center gap-1.5 transition-colors ${
-                                cooldown > 0 
+                                cooldown > 0 || (IS_TURNSTILE_ENABLED && !resendCaptchaToken)
                                     ? "text-zinc-400 cursor-not-allowed" 
                                     : "text-zinc-900 hover:underline cursor-pointer"
                             }`}

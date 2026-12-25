@@ -12,6 +12,26 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MIN_PASSWORD_LENGTH = 8
 const MAX_PASSWORD_LENGTH = 72
 
+function isTurnstileConfigured(): boolean {
+    return Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY?.trim())
+}
+
+function validateCaptchaToken(token?: string | null): { ok: true; token?: string } | { ok: false; error: string } {
+    const clean = (token || '').trim()
+    if (isTurnstileConfigured() && !clean) {
+        return {
+            ok: false,
+            error: 'Completa la verificación de seguridad (Cloudflare) antes de continuar.',
+        }
+    }
+    return { ok: true, token: clean || undefined }
+}
+
+function isCaptchaError(message: string): boolean {
+    const m = message.toLowerCase()
+    return m.includes('captcha') || m.includes('turnstile')
+}
+
 async function getAppOrigin() {
     const headersList = await headers()
     return resolveSafeOriginFromHeaders(headersList)
@@ -28,8 +48,15 @@ export async function signOut() {
 }
 
 export async function signInAction(formData: FormData) {
+    // Honeypot anti-bot silencioso
+    if (((formData.get('website') as string) || '').trim()) {
+        return { error: 'Credenciales incorrectas. Revisa tu correo o contraseña.' }
+    }
+
     const email = (formData.get('email') as string || '').trim().toLowerCase()
     const password = (formData.get('password') as string || '')
+    const captchaCheck = validateCaptchaToken(formData.get('captchaToken') as string | null)
+    if (!captchaCheck.ok) return { error: captchaCheck.error }
 
     if (!email || !password) return { error: 'Por favor, completa todos los campos.' }
     if (email.length > 254 || !EMAIL_REGEX.test(email)) {
@@ -51,9 +78,13 @@ export async function signInAction(formData: FormData) {
     const { error } = await supabase.auth.signInWithPassword({
         email,
         password,
+        options: captchaCheck.token ? { captchaToken: captchaCheck.token } : undefined,
     })
 
     if (error) {
+        if (isCaptchaError(error.message)) {
+            return { error: 'La verificación de seguridad expiró o falló. Intenta nuevamente.' }
+        }
         return { error: 'Credenciales incorrectas. Revisa tu correo o contraseña.' }
     }
 
@@ -65,8 +96,15 @@ export async function signInAction(formData: FormData) {
 }
 
 export async function signUpAction(formData: FormData) {
+    // Honeypot anti-bot: si un script rellena el campo oculto, cortamos antes de tocar Supabase/Resend
+    if (((formData.get('website') as string) || '').trim()) {
+        return { error: 'No se pudo completar el registro. Inténtalo de nuevo.' }
+    }
+
     const email = (formData.get('email') as string || '').trim().toLowerCase()
     const password = (formData.get('password') as string || '')
+    const captchaCheck = validateCaptchaToken(formData.get('captchaToken') as string | null)
+    if (!captchaCheck.ok) return { error: captchaCheck.error }
 
     if (!email || !password) {
         return { error: 'Por favor, completa todos los campos requeridos.' }
@@ -99,11 +137,15 @@ export async function signUpAction(formData: FormData) {
         password,
         options: {
             emailRedirectTo: `${origin}/auth/callback`,
+            ...(captchaCheck.token ? { captchaToken: captchaCheck.token } : {}),
         },
     })
 
     if (error) {
         const errorMsg = error.message.toLowerCase()
+        if (isCaptchaError(errorMsg)) {
+            return { error: 'La verificación de seguridad expiró o falló. Vuelve a intentarlo.' }
+        }
         if (errorMsg.includes('rate limit') || errorMsg.includes('security purposes')) {
             return { error: 'Por seguridad, espera unos segundos antes de intentar registrarte nuevamente.' }
         }
@@ -177,11 +219,20 @@ export async function verifyOtpAction({ email, token }: { email: string; token: 
     redirect('/dashboard')
 }
 
-export async function resendOtpAction({ email }: { email: string }) {
+export async function resendOtpAction({
+    email,
+    captchaToken,
+}: {
+    email: string
+    captchaToken?: string
+}) {
     const cleanEmail = (email || '').trim().toLowerCase()
     if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
         return { error: 'Correo electrónico no válido.' }
     }
+
+    const captchaCheck = validateCaptchaToken(captchaToken)
+    if (!captchaCheck.ok) return { error: captchaCheck.error }
 
     const rl = checkRateLimit(`resend-signup:${cleanEmail}`, { limit: 3, windowMs: 15 * 60 * 1000 })
     if (!rl.allowed) {
@@ -198,10 +249,14 @@ export async function resendOtpAction({ email }: { email: string }) {
         email: cleanEmail,
         options: {
             emailRedirectTo: `${origin}/auth/callback`,
+            ...(captchaCheck.token ? { captchaToken: captchaCheck.token } : {}),
         },
     })
 
     if (error) {
+        if (isCaptchaError(error.message)) {
+            return { error: 'La verificación de seguridad expiró. Complétala nuevamente para reenviar.' }
+        }
         return { error: 'No se pudo reenviar el código en este momento. Inténtalo en unos instantes.' }
     }
 
@@ -212,12 +267,32 @@ export async function resendOtpAction({ email }: { email: string }) {
 // RECUPERACIÓN DE CONTRASEÑA CON CÓDIGO OTP (SUPABASE AUTH)
 // ==============================================================================
 
-export async function requestPasswordResetOtpAction({ email }: { email: string }) {
+export async function requestPasswordResetOtpAction({
+    email,
+    captchaToken,
+    honeypot,
+}: {
+    email: string
+    captchaToken?: string
+    honeypot?: string
+}) {
+    // Honeypot anti-bot: bloquear silenciosamente sin disparar correo en Resend/Supabase
+    if ((honeypot || '').trim()) {
+        return {
+            success: true,
+            email: (email || '').trim().toLowerCase(),
+            message: 'Si el correo está registrado en Komy, te enviamos un código de verificación.',
+        }
+    }
+
     const cleanEmail = (email || '').trim().toLowerCase()
 
     if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
         return { error: 'Por favor, ingresa un correo electrónico válido.' }
     }
+
+    const captchaCheck = validateCaptchaToken(captchaToken)
+    if (!captchaCheck.ok) return { error: captchaCheck.error }
 
     // Rate limit por correo (máx. 3 solicitudes cada 15 min) + límite global de protección SMTP
     const emailRl = checkRateLimit(`pw-reset-req:${cleanEmail}`, {
@@ -245,10 +320,16 @@ export async function requestPasswordResetOtpAction({ email }: { email: string }
 
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
         redirectTo: `${origin}/auth/callback?next=${encodeURIComponent('/forgot-password?step=reset')}`,
+        ...(captchaCheck.token ? { captchaToken: captchaCheck.token } : {}),
     })
 
     if (error) {
         const msg = error.message.toLowerCase()
+        if (isCaptchaError(msg)) {
+            return {
+                error: 'La verificación de seguridad expiró o falló. Vuelve a intentarlo.',
+            }
+        }
         if (
             msg.includes('rate limit') ||
             msg.includes('over_email_send_rate_limit') ||
